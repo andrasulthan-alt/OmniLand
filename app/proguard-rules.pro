@@ -1,21 +1,17 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# R8 rules for OmniLand. Android components named in the manifest, views named in
+# layouts and native methods are kept by the default rules; these add what R8 can't see.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# The Rust library (libomniland.so) finds Native.call by its JNI name
+# Java_com_theglitchh_NothingLand_core_Native_call: class and method must keep their names.
+-keep class com.theglitchh.NothingLand.core.Native {
+    native <methods>;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Readable stack traces in crash reports.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Volley (update check) still has an optional path through the old Apache HTTP client,
+# which Android no longer ships; it is never used.
+-dontwarn org.apache.http.**
+-dontwarn android.net.http.AndroidHttpClient
