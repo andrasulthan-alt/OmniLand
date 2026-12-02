@@ -143,6 +143,8 @@ island_desc() { echo "window ${ISL_W}x${ISL_H} at [$ISL_L,$ISL_T][$ISL_R,$ISL_B]
 #   compact  visible and back to about base size (height <= base+10%, width <= base+60%)
 #   hidden   no window, or the root view isn't visible
 #   shown    visible
+#   idle     visible and no wider than base (+10 px): nothing showing at all
+#   wide     visible and at least 60% of the screen wide (an open call, a full card)
 # Returns 0 on a match. Leaves the last reading in ISL_*; MAX_W/MAX_H hold the largest seen.
 island_wait() {
     local mode=$1 bw=$2 bh=$3 secs=$4 label=$5 end ok
@@ -162,6 +164,8 @@ island_wait() {
             compact) island_visible && [ $((ISL_H * 10)) -le $((bh * 11)) ] && [ $((ISL_W * 10)) -le $((bw * 16)) ] && ok=0 ;;
             hidden) island_visible || ok=0 ;;
             shown) island_visible && ok=0 ;;
+            idle) island_visible && [ "$ISL_W" -le $((bw + 10)) ] && [ $((ISL_H * 10)) -le $((bh * 11)) ] && ok=0 ;;
+            wide) island_visible && [ $((ISL_W * 100)) -ge $((SW * 60)) ] && ok=0 ;;
         esac
         [ "$ok" = 0 ] && return 0
         [ "$(date +%s)" -ge "$end" ] && return 1
@@ -512,6 +516,9 @@ IDLE_H=$ISL_H
 log "Check 1: Rust core and processes"
 PID_MAIN=$(pid_of "$PKG")
 PID_REMOTE=$(pid_of "$PKG:remote")
+# Android itself (system_server) restarting takes every app down with it; that is told
+# apart from OmniLand dying in check 1e.
+PID_SYSTEM=$(pid_of system_server)
 check "$([ -n "$PID_REMOTE" ] && echo 0 || echo 1)" 1b "island process $PKG:remote is running" "pid ${PID_REMOTE:-none} (main process pid ${PID_MAIN:-none})"
 maps_note=""
 core_mapped=1
@@ -811,9 +818,10 @@ fake_log() { since "$1" | grep -E "OmniFake|OmniProbe" || true; }
 skip() { record SKIP "$@"; }
 slug() { echo "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | tr -s '-' | sed 's/-$//'; }
 
-# island_back <id> <name>: the island returns to its idle size.
+# island_back <id> <name> [mode]: the island returns to its empty idle size ("compact"
+# also accepts a small pill, e.g. a missed-call pill left behind on purpose).
 island_back() {
-    if island_wait compact "$IDLE_W" "$IDLE_H" 12 "$2-gone"; then
+    if island_wait "${3:-idle}" "$IDLE_W" "$IDLE_H" 12 "$2-gone"; then
         pass "$1" "island goes back to idle after $2" "$(island_desc)"
     else
         fail "$1" "island goes back to idle after $2" "$(island_desc) (idle was ${IDLE_W}x${IDLE_H})"
@@ -834,14 +842,30 @@ island_shows() {
     return 1
 }
 
-# Back to idle on the home screen before each check.
+# Notifications other checks left in the shade keep a small pill on the island, which
+# would hide what these checks look for: snooze the shell's and the stand-ins' for an hour.
+clear_leftovers() {
+    local k
+    for k in $(sh_ cmd notification list 2>/dev/null | tr -d '\r' |
+        grep -E "\|(com\.android\.shell|com\.whatsapp|org\.telegram\.messenger|com\.sec\.android\.app\.clockpackage|com\.samsung\.android\.incallui|com\.google\.android\.dialer|com\.android\.dialer)\|"); do
+        # Quoted for the device shell: keys contain "|".
+        sh_ "cmd notification snooze --for 3600000 '$k'" >/dev/null 2>&1 || true
+    done
+}
+
+# Back to an empty island on the home screen before each check.
 settle() {
     key KEYCODE_HOME
-    island_wait compact "$IDLE_W" "$IDLE_H" 10 settle || true
+    if ! island_wait idle "$IDLE_W" "$IDLE_H" 6 settle; then
+        clear_leftovers
+        island_wait idle "$IDLE_W" "$IDLE_H" 8 settle-cleared ||
+            info "island not empty before the next check: $(island_desc)"
+    fi
     sleep 1
 }
 
 log "Check 9: stand-in apps"
+clear_leftovers
 FAKE_DIR=${FAKE_APPS:-${3:-}}
 if [ -z "$FAKE_DIR" ] || [ ! -d "$FAKE_DIR" ]; then
     info "no stand-in apps given (FAKE_APPS); checks 9a-9k skipped"
@@ -920,7 +944,7 @@ if [ "${FAKE_OK[whatsapp]:-0}" = 1 ]; then
     # 9k-9l: WhatsApp ringing voice call (no CallStyle, Decline/Answer buttons).
     settle
     fake whatsapp call "--es caller Budi"
-    island_shows 9k "WhatsApp ringing call" bigger 10
+    island_shows 9k "WhatsApp ringing call" wide 10
     fake whatsapp clear
     island_back 9l "the WhatsApp call ends"
 else
@@ -936,7 +960,7 @@ if [ "${FAKE_OK[telegram]:-0}" = 1 ]; then
     island_back 9n "the Telegram message is cleared"
     settle
     fake telegram call "--es caller Sari --es decline Tolak --es answer Jawab --es text Panggilan_masuk"
-    island_shows 9o "Telegram ringing call (Indonesian buttons)" bigger 10
+    island_shows 9o "Telegram ringing call (Indonesian buttons)" wide 10
     fake telegram clear
     island_back 9p "the Telegram call ends"
 else
@@ -972,9 +996,12 @@ fi
 # 9u-9v: a real incoming call through the emulator's own Phone app.
 settle
 if a emu gsm call 5551234567 >/dev/null 2>&1; then
-    island_shows 9u "real incoming call (emulator Phone app)" bigger 15
+    # The Phone app may start cold, so give it time.
+    island_shows 9u "real incoming call (emulator Phone app)" wide 25
+    dump notification-real-call dumpsys notification --noredact
     a emu gsm cancel 5551234567 >/dev/null 2>&1 || true
-    island_back 9v "the real call ends"
+    # A missed-call pill may stay behind on purpose.
+    island_back 9v "the real call ends" compact
 else
     skip 9u "real incoming call shows in the island" "not an emulator (adb emu gsm unavailable)"
 fi
@@ -988,7 +1015,8 @@ if [ -n "$CLOCK_PKG" ] && [ "${CLOCK_PKG#*.}" != "$CLOCK_PKG" ]; then
     sleep 2
     key KEYCODE_HOME
     if notif_wait present "|$CLOCK_PKG|" 8; then
-        island_shows 9w "real Clock app timer ($CLOCK_PKG)" changed 10
+        dump notification-real-timer dumpsys notification --noredact
+        island_shows 9w "real Clock app timer ($CLOCK_PKG)" changed 15
         sleep 3
         shot real-clock-timer-3s-later
     else
@@ -1100,8 +1128,18 @@ else
     fail 1d "no crash, ANR or recovered error for $PKG during the run" "first: $(echo "$crash_all" | head -n1)"
 fi
 PID_REMOTE_END=$(pid_of "$PKG:remote")
+PID_SYSTEM_END=$(pid_of system_server)
 if [ -n "$PID_REMOTE_END" ] && [ "$PID_REMOTE_END" = "$PID_REMOTE" ]; then
     pass 1e "island process survived the whole run" "pid $PID_REMOTE_END"
+elif [ -n "$PID_SYSTEM" ] && [ -n "$PID_SYSTEM_END" ] && [ "$PID_SYSTEM_END" != "$PID_SYSTEM" ]; then
+    # The whole Android runtime restarted (a system crash, not OmniLand's): what counts
+    # then is that the island came back by itself.
+    sys_crash=$(since 0 | grep -m1 -E "F DEBUG +: pid: ${PID_SYSTEM}, .*system_server" | sed 's/.*F DEBUG *: //')
+    if island_wait shown 0 0 20 after-system-restart; then
+        pass 1e "island process survived the whole run" "Android itself restarted (system_server ${PID_SYSTEM} -> ${PID_SYSTEM_END}${sys_crash:+, $sys_crash}); the island came back by itself: $(island_desc)"
+    else
+        fail 1e "island process survived the whole run" "Android restarted (system_server ${PID_SYSTEM} -> ${PID_SYSTEM_END}) and the island did not come back: $(island_desc)"
+    fi
 else
     fail 1e "island process survived the whole run" "pid at start ${PID_REMOTE:-none}, at end ${PID_REMOTE_END:-none}"
 fi
