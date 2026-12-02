@@ -91,7 +91,7 @@ Gradle stops with a clear message if the Rust library hasn't been built.
 Every push to the `NL-beta` branch runs two GitHub Actions workflows:
 
 - **Build APK**: Rust checks and tests, the Rust core for all four CPU types, then the APK (Actions tab > Build APK > Artifacts). Release builds are signed with the project's release key, stored as repository secrets. Forks without those secrets get a debug APK instead.
-- **Device test**: installs the app on Android 12 to 16 emulators (plus one with 16 KB memory pages), turns on its services and checks notifications, calls, timers, downloads, music, gestures, rotation, the lock screen and every settings screen, with screenshots as artifacts.
+- **Device test**: installs the app on Android 12 to 16 emulators (plus one with 16 KB memory pages), turns on its services and checks notifications, calls, timers, downloads, gestures, rotation, the lock screen and every settings screen. It then checks the island with other apps: a real incoming call and a real Clock timer from the emulator's own apps, and small stand-in apps (in `testapps/`) that use the package names of Spotify, Deezer, WhatsApp, Telegram, Samsung Clock and the Samsung Phone app. The flashlight gesture, wired headphones and Bluetooth are checked as well. Screenshots are kept as artifacts.
 
 ## Credits and license
 
