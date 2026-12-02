@@ -11,8 +11,8 @@ android {
         applicationId "io.github.andrasulthan_alt.omniland"
         minSdk 26
         targetSdk 33
-        versionCode 13
-        versionName "0.8.3"
+        versionCode 14
+        versionName "1.0.0"
         // Repo the in-app update checker looks at for new releases.
         buildConfigField "String", "UPDATE_REPO", "\"andrasulthan-alt/OmniLand\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -50,12 +50,36 @@ android {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+    packagingOptions {
+        jniLibs {
+            // Store the Rust core compressed and let Android unpack it on install.
+            // Uncompressed libraries must be 16 KB page-aligned on newer phones,
+            // which this Gradle plugin version can't do.
+            useLegacyPackaging true
+        }
+    }
     lint {
         // Don't let old lint warnings in the upstream code block release builds.
         abortOnError false
         checkReleaseBuilds false
     }
 }
+
+// The island's logic is the Rust core (rust/), built by CI into src/main/jniLibs.
+// An APK without it would install fine but the island would do almost nothing,
+// so refuse to build one.
+tasks.register('checkRustCore') {
+    doLast {
+        def abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86']
+        def missing = abis.findAll { !file("src/main/jniLibs/${it}/libomniland.so").exists() }
+        if (!missing.isEmpty()) {
+            throw new GradleException("Rust core missing for ${missing}. Build it first: " +
+                    "cd rust && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -P 26 " +
+                    "-o ../app/src/main/jniLibs build --release -p omniland-android")
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn 'checkRustCore' }
 
 dependencies {
     constraints {
