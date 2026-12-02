@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.viewpager.widget.PagerAdapter;
 
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.NotifyCore;
 import com.theglitchh.NothingLand.plugins.Notification.NotificationMeta;
 import com.theglitchh.NothingLand.services.OverlayService;
 
@@ -35,8 +36,10 @@ public class NotificationViewPagerAdapter extends PagerAdapter {
     public Object instantiateItem(@NonNull ViewGroup container, int position) {
         NotificationMeta meta = notifications.get(position);
         View mView = LayoutInflater.from(container.getContext()).inflate(R.layout.single_notification, null);
-        ((TextView) mView.findViewById(R.id.title)).setText(meta.getTitle());
-        ((TextView) mView.findViewById(R.id.text_description)).setText(meta.getDescription());
+        // Hidden content stays hidden while the island is shown on the lock screen.
+        NotifyCore.Shown shown = meta.shown(ctx);
+        ((TextView) mView.findViewById(R.id.title)).setText(shown.title);
+        ((TextView) mView.findViewById(R.id.text_description)).setText(shown.body);
         StringBuilder stringBuilder = new StringBuilder();
         String name = meta.getAll().getString("name");
         if (name != null) stringBuilder.append(name).append(" • ");

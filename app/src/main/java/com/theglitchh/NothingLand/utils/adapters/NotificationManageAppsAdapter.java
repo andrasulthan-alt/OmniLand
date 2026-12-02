@@ -14,10 +14,9 @@ import com.theglitchh.NothingLand.utils.NotificationAppMeta;
 import com.google.android.material.imageview.ShapeableImageView;
 import com.google.android.material.materialswitch.MaterialSwitch;
 
-import org.apache.commons.lang3.StringUtils;
+import com.theglitchh.NothingLand.core.SettingsCore;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 
 public class NotificationManageAppsAdapter extends RecyclerView.Adapter<NotificationManageAppsAdapter.ViewHolder> {
     public ArrayList<NotificationAppMeta> apps;
@@ -40,21 +39,24 @@ public class NotificationManageAppsAdapter extends RecyclerView.Adapter<Notifica
         holder.name.setText(apps.get(position).name);
         holder.switchBtn.setChecked(apps.get(position).enabled);
         holder.switchBtn.setOnClickListener(l -> {
-            NotificationAppMeta app = apps.get(position);
+            // The row's current position: the one captured at bind time can be stale.
+            int pos = holder.getAdapterPosition();
+            if (pos < 0 || pos >= apps.size()) return;
+            NotificationAppMeta app = apps.get(pos);
             app.enabled = holder.switchBtn.isChecked();
-            holder.switchBtn.setChecked(holder.switchBtn.isChecked());
-            ArrayList<String> p = parseEnabledApps(sharedPreferences.getString("notifications_apps", ""));
-            if (app.enabled) {
-                p.add(app.package_name);
-            } else {
-                p.remove(app.package_name);
-            }
-            sharedPreferences.edit().putString("notifications_apps", StringUtils.join(p, ",")).apply();
+            // The core keeps the list clean (no duplicates or empty items) and, with
+            // "all" stored, switching one app off keeps every other app on.
+            ArrayList<String> all = new ArrayList<>();
+            for (NotificationAppMeta a : apps) all.add(a.package_name);
+            String csv = SettingsCore.notifyToggle(SettingsCore.notifyAppsStored(sharedPreferences),
+                    app.package_name, app.enabled, all);
+            sharedPreferences.edit().putString(SettingsCore.NOTIFY_APPS, csv).apply();
         });
     }
 
+    /** The stored notification app filter as a list ("all" means every app). */
     public static ArrayList<String> parseEnabledApps(String s) {
-        return new ArrayList<>(Arrays.asList(s.split(",")));
+        return SettingsCore.notifyApps(s);
     }
 
     @Override
