@@ -25,6 +25,7 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -38,6 +39,8 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.theglitchh.NothingLand.BuildConfig;
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.Native;
+import com.theglitchh.NothingLand.core.SettingsCore;
 import com.theglitchh.NothingLand.plugins.ExportedPlugins;
 import com.theglitchh.NothingLand.services.OverlayService;
 import com.theglitchh.NothingLand.services.UpdaterService;
@@ -47,6 +50,9 @@ import com.theglitchh.NothingLand.utils.DemoNotifications;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -58,7 +64,7 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
-            if (sharedPreferences.getBoolean("clip_copy_enabled", true)) {
+            if (SettingsCore.getBool(sharedPreferences, "clip_copy_enabled", true)) {
                 ClipboardManager clipboard = (ClipboardManager)
                         getSystemService(Context.CLIPBOARD_SERVICE);
                 ClipData clip = ClipData.newPlainText("OmniLand error log", throwable.getMessage() + " : " + Arrays.toString(throwable.getStackTrace()));
@@ -73,31 +79,35 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
         // Only on a fresh start: not again when the screen is redrawn (e.g. after the
         // Material You toggle), which re-opened the welcome screen and permission prompts.
         boolean freshStart = savedInstanceState == null;
-        if (freshStart && ((Settings.Secure.getString(this.getContentResolver(), "enabled_notification_listeners") != null && !Settings.Secure.getString(this.getContentResolver(), "enabled_notification_listeners").contains(getApplicationContext().getPackageName())
-        ) || ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)) {
+        // Only notification access is required (the microphone is just for the visualizer),
+        // and the runtime permissions are asked once: notifications (Android 13+) and
+        // Bluetooth for the mini events (Android 12+). The core decides what to ask.
+        boolean notificationAccess = PermissionActivity.notificationAccessGranted(this);
+        boolean postNotifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        boolean bluetooth = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        JSONObject plan = SettingsCore.onboarding(freshStart, notificationAccess, Build.VERSION.SDK_INT, postNotifications, bluetooth);
+        boolean openPermissions = plan != null ? plan.optBoolean("open_permissions", false) : freshStart && !notificationAccess;
+        if (openPermissions) {
             startActivity(new Intent(this, PermissionActivity.class));
         }
-        // Ask once for the runtime permissions the island uses: notifications (Android 13+)
-        // and Bluetooth, for the "headphones connected" mini event (Android 12+).
         ArrayList<String> ask = new ArrayList<>();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            ask.add(Manifest.permission.POST_NOTIFICATIONS);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            ask.add(Manifest.permission.BLUETOOTH_CONNECT);
-        }
-        if (freshStart && !ask.isEmpty()) {
+        JSONArray request = plan != null ? plan.optJSONArray("request") : null;
+        for (int i = 0; request != null && i < request.length(); i++) ask.add(request.optString(i));
+        if (!ask.isEmpty()) {
             ActivityCompat.requestPermissions(this, ask.toArray(new String[0]), 105);
         }
         MaterialCardView enable_btn = findViewById(R.id.enable_switch);
         enable_btn.setOnClickListener(l -> {
-            if (isAccessibilityServiceEnabled()) {
+            JSONObject tap = SettingsCore.permissionTap("accessibility", isAccessibilityServiceEnabled(), Build.VERSION.SDK_INT);
+            String how = tap != null ? tap.optString("action", "open")
+                    : (isAccessibilityServiceEnabled() ? "already" : "open");
+            if ("already".equals(how)) {
                 Toast.makeText(this, "OmniLand is already enabled", Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if ("guide_restricted".equals(how)) {
                 // Android 13+ blocks sideloaded apps from turning on an Accessibility
                 // Service directly ("Restricted setting"). Guide the user around it.
                 new MaterialAlertDialogBuilder(this)
@@ -138,7 +148,7 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
             settings.add(new SettingStruct("Enable auto update checking", "App Settings", SettingStruct.TYPE_TOGGLE) {
                 @Override
                 public boolean onAttach(Context ctx) {
-                    return sharedPreferences.getBoolean("update_enabled", true);
+                    return SettingsCore.getBool(sharedPreferences, "update_enabled", true);
                 }
 
                 @Override
@@ -160,13 +170,13 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
 
             @Override
             public boolean onAttach(Context ctx) {
-                return sharedPreferences.getBoolean("invert_click", false);
+                return SettingsCore.getBool(sharedPreferences, "invert_click", false);
             }
         });
         settings.add(new SettingStruct("Enable on lockscreen", "App Settings", SettingStruct.TYPE_TOGGLE) {
             @Override
             public boolean onAttach(Context ctx) {
-                return sharedPreferences.getBoolean("enable_on_lockscreen", false);
+                return SettingsCore.getBool(sharedPreferences, "enable_on_lockscreen", false);
             }
 
             @Override
@@ -183,12 +193,12 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
         settings.add(new SettingStruct("Material You colours (island and app)", "App Settings", SettingStruct.TYPE_TOGGLE) {
             @Override
             public boolean onAttach(Context ctx) {
-                return sharedPreferences.getBoolean("wallpaper_color", false);
+                return SettingsCore.getBool(sharedPreferences, "wallpaper_color", false);
             }
 
             @Override
             public void onCheckChanged(boolean checked, Context ctx) {
-                if (sharedPreferences.getBoolean("wallpaper_color", false) == checked) return;
+                if (SettingsCore.getBool(sharedPreferences, "wallpaper_color", false) == checked) return;
                 sharedPreferences.edit().putBoolean("wallpaper_color", checked).apply();
                 // Redraw the settings in the new colours right away (only on a real change).
                 MainActivity.this.recreate();
@@ -201,7 +211,7 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
         settings.add(new SettingStruct("Copy crash logs to clipboard", "App Settings") {
             @Override
             public boolean onAttach(Context ctx) {
-                return sharedPreferences.getBoolean("clip_copy_enabled", true);
+                return SettingsCore.getBool(sharedPreferences, "clip_copy_enabled", true);
             }
 
             @Override
@@ -240,7 +250,8 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
         recyclerView.setAdapter(adapter);
         recyclerView.addItemDecoration(new ItemDecoration());
         recyclerView.invalidateItemDecorations();
-        if (sharedPreferences.getBoolean("update_enabled", true) && BuildConfig.AUTO_UPDATE)
+        showCoreWarning();
+        if (SettingsCore.getBool(sharedPreferences, "update_enabled", true) && BuildConfig.AUTO_UPDATE)
             startService(new Intent(this, UpdaterService.class));
         if (BuildConfig.AUTO_UPDATE)
             com.theglitchh.NothingLand.utils.Broadcasts.register(this, broadcastReceiver, new IntentFilter(getPackageName() + ".UPDATE_AVAIL"));
@@ -248,6 +259,25 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
     }
 
     private RecyclerView recyclerView;
+
+    /**
+     * The island's rules live in the native core. When it can't load (broken or
+     * modified install) the app keeps running on simple fallbacks, so say so in a
+     * red line above the settings list instead of failing silently.
+     */
+    private void showCoreWarning() {
+        if (Native.available() || recyclerView == null) return;
+        if (!(recyclerView.getParent() instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) recyclerView.getParent();
+        TextView warning = new TextView(this);
+        warning.setText("OmniLand core failed to load. Reinstall the app from the official release.");
+        warning.setTextColor(0xFFD71921);
+        warning.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 20, getResources().getDisplayMetrics());
+        warning.setPadding(pad, pad, pad, 0);
+        parent.addView(warning, parent.indexOfChild(recyclerView), new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
 
     /** A tappable demo entry that fires a fake event for testing the island. */
     private SettingStruct demo(String label, Runnable action) {
@@ -270,12 +300,12 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
         };
     }
 
-    /** On/off setting stored under key, on by default. */
+    /** On/off setting stored under key (default from the core, else on). */
     private SettingStruct appToggle(String label, String key) {
         return new SettingStruct(label, "App Settings", SettingStruct.TYPE_TOGGLE) {
             @Override
             public boolean onAttach(Context ctx) {
-                return sharedPreferences.getBoolean(key, true);
+                return SettingsCore.getBool(sharedPreferences, key, true);
             }
 
             @Override
@@ -293,13 +323,8 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
     }
 
     private boolean isAccessibilityServiceEnabled() {
-        String service = getPackageName() + "/" + OverlayService.class.getName();
         String enabledServices = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        if (enabledServices == null) return false;
-        for (String s : enabledServices.split(":")) {
-            if (s.equalsIgnoreCase(service)) return true;
-        }
-        return false;
+        return SettingsCore.serviceEnabled(enabledServices, getPackageName(), OverlayService.class.getName());
     }
 
     private void updateEnableStatus() {
@@ -340,16 +365,15 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
 
             sharedPreferences = getSharedPreferences(getPackageName(), MODE_PRIVATE);
         }
+        // Fresh install: notifications of every app show in the island.
+        SettingsCore.seedNotifyApps(sharedPreferences);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
         sharedPreferences.unregisterOnSharedPreferenceChangeListener(this);
-        try {
-            unregisterReceiver(broadcastReceiver);
-        } catch (Exception ignored) {
-        }
+        com.theglitchh.NothingLand.utils.Broadcasts.unregister(this, broadcastReceiver);
     }
 
     @Override

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -24,16 +25,28 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.ColorCore;
+import com.theglitchh.NothingLand.utils.BoundedImage;
 import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.textfield.TextInputLayout;
 
 import java.util.Objects;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class AppearanceActivity extends AppCompatActivity {
+    /**
+     * Eight hex digits for the text field. Integer.toHexString dropped leading zeros,
+     * so a colour with a low alpha came back as an invalid value on the next save.
+     */
     private String intToHex(int i) {
-        return Integer.toHexString(i);
+        String hex = ColorCore.toHex(i);
+        return hex.startsWith("#") ? hex.substring(1) : hex;
+    }
+
+    /** "#" + the typed text, without a "#" the user typed themselves. */
+    private static String typedHex(TextInputLayout t) {
+        String s = String.valueOf(Objects.requireNonNull(t.getEditText()).getText()).trim();
+        while (s.startsWith("#")) s = s.substring(1);
+        return "#" + s;
     }
 
     @SuppressLint("RestrictedApi")
@@ -53,7 +66,7 @@ public class AppearanceActivity extends AppCompatActivity {
         String imagePath = sharedPreferences.getString("background_image_uri", null);
         if (imagePath != null) {
             selectedImageUri = Uri.parse(imagePath);
-            selectedImageView.setImageURI(selectedImageUri);
+            showPreview(selectedImageUri);
             selectedImageView.setVisibility(View.VISIBLE);
         }else {
             selectedImageUri = null; // ← add this to be explicit
@@ -73,7 +86,7 @@ public class AppearanceActivity extends AppCompatActivity {
             // Clear the selected image view
             selectedImageUri = null;
             selectedImageView.setVisibility(View.GONE);
-            selectedImageView.setImageURI(null);
+            showPreview(null);
 
             // Remove the background image URI from SharedPreferences
             sharedPreferences.edit().remove("background_image_uri").apply();
@@ -107,8 +120,8 @@ public class AppearanceActivity extends AppCompatActivity {
             String value = null;
             String AllaccentColorValue = null;
             if (Objects.requireNonNull(t.getEditText()).getText() != null && Objects.requireNonNull(t2.getEditText()).getText() != null)
-                value = "#" + t.getEditText().getText().toString().trim();
-            AllaccentColorValue = "#" + Objects.requireNonNull(t2.getEditText()).getText().toString().trim();
+                value = typedHex(t);
+            AllaccentColorValue = typedHex(t2);
             if (!isValidColor(AllaccentColorValue)) {
                 t2.setErrorEnabled(true);
                 t2.setError("Please provide a valid hexadecimal value");
@@ -127,8 +140,11 @@ public class AppearanceActivity extends AppCompatActivity {
                     } catch (Exception ignored) {
                     }
                     try {
-                        int color = Color.parseColor(value);
-                        int AllaccentColor = Color.parseColor(AllaccentColorValue);
+                        Integer parsed = ColorCore.parse(value);
+                        Integer parsedAccent = ColorCore.parse(AllaccentColorValue);
+                        if (parsed == null || parsedAccent == null) throw new IllegalArgumentException(value);
+                        int color = parsed;
+                        int AllaccentColor = parsedAccent;
                         sharedPreferences.edit().putInt("color", color).putInt("Allaccent_color", AllaccentColor).apply();
                         boolean materialYou = sharedPreferences.getBoolean("wallpaper_color", false);
                         Snackbar.make(this, findViewById(R.id.textField), materialYou
@@ -164,34 +180,50 @@ public class AppearanceActivity extends AppCompatActivity {
     public static final int PERMISSION_REQUEST_CODE = 101; // Define the request code
     private Uri selectedImageUri;
     private ImageView selectedImageView;
+    /** #RRGGBB or #AARRGGBB (checked by the core). */
     private boolean isValidColor(String value) {
-        // Source : https://stackoverflow.com/a/23155867/14200419
-        Pattern colorPattern = Pattern.compile("#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})");
-        Matcher m = colorPattern.matcher(value);
-        return m.matches();
+        return ColorCore.isValidHex(value);
     }
     /** Copies the picked image into app storage; both OmniLand processes can read it. */
     @Nullable
+    /** Longest side of the saved background copy: plenty for the island, small in memory. */
+    private static final int MAX_IMAGE_SIDE = 1080;
+
+    /**
+     * Saves a resized, upright copy of the picked picture. Copying the original
+     * byte for byte kept 50+ MP photos, which the island couldn't load.
+     */
     private Uri copyImageIntoApp(Uri source) {
-        java.io.File file = new java.io.File(getFilesDir(), "island_bg_" + System.currentTimeMillis() + ".img");
-        try (java.io.InputStream in = getContentResolver().openInputStream(source);
-             java.io.OutputStream out = new java.io.FileOutputStream(file)) {
-            if (in == null) {
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
-                return null;
+        Bitmap bmp = BoundedImage.decode(getContentResolver(), source, MAX_IMAGE_SIDE);
+        if (bmp == null) return null;
+        // PNG keeps transparency; photos go to JPEG to stay small.
+        boolean png = bmp.hasAlpha();
+        java.io.File file = new java.io.File(getFilesDir(),
+                "island_bg_" + System.currentTimeMillis() + (png ? ".png" : ".jpg"));
+        try (java.io.OutputStream out = new java.io.FileOutputStream(file)) {
+            if (!bmp.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, png ? 100 : 90, out)) {
+                throw new java.io.IOException("compress failed");
             }
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        } catch (Exception e) {
-            Log.w("AppearanceActivity", "Could not copy image", e);
+        } catch (Throwable e) {
+            Log.w("AppearanceActivity", "Could not save image", e);
             //noinspection ResultOfMethodCallIgnored
             file.delete();
             return null;
+        } finally {
+            bmp.recycle();
         }
         deleteCopiedImages(file);
         return Uri.fromFile(file);
+    }
+
+    /** Preview of the chosen picture, loaded at a bounded size (older copies can be huge). */
+    private void showPreview(@Nullable Uri uri) {
+        if (uri == null) {
+            selectedImageView.setImageDrawable(null);
+            return;
+        }
+        Bitmap bmp = BoundedImage.decode(getContentResolver(), uri, MAX_IMAGE_SIDE);
+        selectedImageView.setImageBitmap(bmp);
     }
 
     /** Removes earlier copied background images (all of them when keep is null). */
@@ -239,7 +271,7 @@ public class AppearanceActivity extends AppCompatActivity {
             Log.d("AppearanceActivity", "Image selected: " + selectedImageUri);
 
             selectedImageView.setVisibility(View.VISIBLE);
-            selectedImageView.setImageURI(selectedImageUri);
+            showPreview(selectedImageUri);
 
             // Store the URI string
             getSharedPreferences(getPackageName(), MODE_PRIVATE)

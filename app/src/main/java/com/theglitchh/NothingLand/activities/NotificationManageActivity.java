@@ -20,7 +20,9 @@ import com.theglitchh.NothingLand.utils.NotificationAppMeta;
 import com.theglitchh.NothingLand.utils.adapters.NotificationManageAppsAdapter;
 import com.google.android.material.appbar.MaterialToolbar;
 
-import org.apache.commons.lang3.StringUtils;
+import com.theglitchh.NothingLand.core.SettingsCore;
+
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +34,7 @@ public class NotificationManageActivity extends AppCompatActivity implements Sha
     @Override
     public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String s) {
         Intent intent = new Intent(getPackageName() + ".NOTIFICATION_APPS_UPDATE");
-        intent.putExtra("apps", sharedPreferences.getString("notifications_apps", ""));
+        intent.putExtra("apps", SettingsCore.notifyAppsStored(sharedPreferences));
         com.theglitchh.NothingLand.utils.Broadcasts.send(this, intent);
     }
 
@@ -44,21 +46,30 @@ public class NotificationManageActivity extends AppCompatActivity implements Sha
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         sharedPreferences = getSharedPreferences(getPackageName(), MODE_PRIVATE);
+        // Fresh install: every app on (all switches on), until the user picks.
+        SettingsCore.seedNotifyApps(sharedPreferences);
         getSupportActionBar().setDefaultDisplayHomeAsUpEnabled(true);
         RecyclerView recyclerView = findViewById(R.id.recycler_view);
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         ArrayList<NotificationAppMeta> apps = new ArrayList<>();
-        ArrayList<String> apps_enabled = NotificationManageAppsAdapter.parseEnabledApps(sharedPreferences.getString("notifications_apps", ""));
+        ArrayList<String> apps_enabled = NotificationManageAppsAdapter.parseEnabledApps(SettingsCore.notifyAppsStored(sharedPreferences));
         // avoid blocking ui
         new Thread(() -> {
-            List<ApplicationInfo> infos = getPackageManager().getInstalledApplications(PackageManager.GET_META_DATA);
+            PackageManager pm = getPackageManager();
+            List<ApplicationInfo> infos = pm.getInstalledApplications(PackageManager.GET_META_DATA);
             for (ApplicationInfo info : infos) {
-                if (((info.flags & ApplicationInfo.FLAG_SYSTEM) == 0) || ((info.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)) {
-                    NotificationAppMeta meta = new NotificationAppMeta(getPackageManager().getApplicationLabel(info).toString(), info.packageName, info.loadIcon(getPackageManager()));
+                // Also preinstalled apps people open (e.g. Samsung Messages, Phone,
+                // Calendar): only user-installed or updated apps were listed before, so
+                // those could never be switched on.
+                boolean userApp = ((info.flags & ApplicationInfo.FLAG_SYSTEM) == 0) || ((info.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0);
+                if (userApp || pm.getLaunchIntentForPackage(info.packageName) != null) {
+                    NotificationAppMeta meta = new NotificationAppMeta(pm.getApplicationLabel(info).toString(), info.packageName, info.loadIcon(pm));
                     meta.enabled = apps_enabled.contains("all") || apps_enabled.contains(info.packageName);
                     apps.add(meta);
                 }
             }
+            // Alphabetical, so an app can actually be found in the list.
+            apps.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
             runOnUiThread(() -> {
                 adapter = new NotificationManageAppsAdapter(sharedPreferences, apps);
                 recyclerView.setAdapter(adapter);
@@ -88,17 +99,14 @@ public class NotificationManageActivity extends AppCompatActivity implements Sha
             return true;
         } else {
             if (adapter != null && adapter.apps != null) {
-                if (adapter.apps.stream().anyMatch(x -> x.enabled)) {
-                    for (NotificationAppMeta app : adapter.apps) {
-                        app.enabled = false;
-                    }
-                    sharedPreferences.edit().putString("notifications_apps", "").apply();
-                } else {
-                    for (NotificationAppMeta app : adapter.apps) {
-                        app.enabled = true;
-                    }
-                    sharedPreferences.edit().putString("notifications_apps", StringUtils.join(adapter.apps.stream().map(x -> x.package_name).toArray(), ",")).apply();
-                }
+                // Everything off when any app is on, else everything on (the core decides).
+                ArrayList<String> all = new ArrayList<>();
+                for (NotificationAppMeta app : adapter.apps) all.add(app.package_name);
+                JSONObject r = SettingsCore.notifyToggleAll(SettingsCore.notifyAppsStored(sharedPreferences), all);
+                boolean on = r != null ? r.optBoolean("enabled", false) : adapter.apps.stream().noneMatch(x -> x.enabled);
+                String csv = r != null ? r.optString("csv", "") : (on ? String.join(",", all) : "");
+                for (NotificationAppMeta app : adapter.apps) app.enabled = on;
+                sharedPreferences.edit().putString(SettingsCore.NOTIFY_APPS, csv).apply();
                 adapter.notifyDataSetChanged();
             }
         }

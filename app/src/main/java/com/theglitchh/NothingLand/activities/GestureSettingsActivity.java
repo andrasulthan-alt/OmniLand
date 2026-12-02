@@ -23,11 +23,15 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.GestureCore;
+import com.theglitchh.NothingLand.core.Native;
+import com.theglitchh.NothingLand.core.SettingsCore;
 import com.theglitchh.NothingLand.utils.QuickActions;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -40,24 +44,26 @@ import java.util.Set;
  */
 public class GestureSettingsActivity extends AppCompatActivity {
 
-    public static final String[] KEYS = {"gesture_tap", "gesture_double_tap", "gesture_long_press",
-            "gesture_swipe_left", "gesture_swipe_right", "gesture_swipe_up", "gesture_swipe_down"};
+    /** Gesture setting keys; their defaults live in the core (gesture.action). */
+    public static final String[] KEYS = GestureCore.KEYS;
     private static final String[] NAMES = {"Tap", "Double tap", "Long press",
             "Swipe left", "Swipe right", "Swipe up", "Swipe down"};
-    /** Defaults when nothing has been chosen yet. */
-    public static final String[] DEFAULTS = {QuickActions.NONE, QuickActions.FLASHLIGHT, QuickActions.SLIDERS,
-            QuickActions.NONE, QuickActions.NONE, QuickActions.NONE, QuickActions.NOTIFICATIONS};
     public static final String PREF_FAVORITES = "favorite_apps";
 
     private SharedPreferences prefs;
     /** Value text of each row (gestures first, then favorite apps), refreshed after a change. */
     private final List<TextView> values = new ArrayList<>();
 
+    /** The action for a gesture: the stored one, else that gesture's default (from the core). */
     public static String actionFor(SharedPreferences prefs, String key) {
-        for (int i = 0; i < KEYS.length; i++) {
-            if (KEYS[i].equals(key)) return prefs.getString(key, DEFAULTS[i]);
+        String stored = prefs.getString(key, null);
+        if (!Native.available()) return stored != null ? stored : QuickActions.NONE;
+        JSONObject settings = new JSONObject();
+        try {
+            if (stored != null) settings.put(key, stored);
+        } catch (Exception ignored) {
         }
-        return prefs.getString(key, QuickActions.NONE);
+        return GestureCore.action(key, settings);
     }
 
     @Override
@@ -170,20 +176,30 @@ public class GestureSettingsActivity extends AppCompatActivity {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
+    /** "3 apps": only apps still installed, without duplicates (the card shows the same). */
     private String favoritesSummary() {
         String csv = prefs.getString(PREF_FAVORITES, "");
-        if (csv == null || csv.trim().isEmpty()) return "None";
-        int n = csv.split(",").length;
-        return n + (n == 1 ? " app" : " apps");
+        List<String> installed = new ArrayList<>();
+        for (String pkg : SettingsCore.splitList(csv)) {
+            try {
+                getPackageManager().getApplicationInfo(pkg, 0);
+                installed.add(pkg);
+            } catch (Exception ignored) {
+            }
+        }
+        return SettingsCore.favorites(csv, installed).summary;
     }
 
     private void pickAction(int gesture) {
         String current = actionFor(prefs, KEYS[gesture]);
-        int checked = 0;
-        for (int i = 0; i < QuickActions.IDS.length; i++) {
-            if (QuickActions.IDS[i].equals(current)) checked = i;
+        int checked = SettingsCore.actionIndex(current);
+        if (checked < 0 || checked >= QuickActions.IDS.length) {
+            checked = 0;
+            for (int i = 0; i < QuickActions.IDS.length; i++) {
+                if (QuickActions.IDS[i].equals(current)) checked = i;
+            }
+            if (current.startsWith(QuickActions.APP_PREFIX)) checked = QuickActions.IDS.length - 1;
         }
-        if (current.startsWith(QuickActions.APP_PREFIX)) checked = QuickActions.IDS.length - 1;
         new MaterialAlertDialogBuilder(this)
                 .setTitle(NAMES[gesture])
                 .setSingleChoiceItems(QuickActions.LABELS, checked, (dialog, which) -> {
@@ -234,9 +250,7 @@ public class GestureSettingsActivity extends AppCompatActivity {
 
     private void pickFavorites() {
         List<AppEntry> apps = launchableApps();
-        String csv = prefs.getString(PREF_FAVORITES, "");
-        Set<String> chosen = new HashSet<>();
-        if (csv != null) chosen.addAll(Arrays.asList(csv.split(",")));
+        Set<String> chosen = new HashSet<>(SettingsCore.splitList(prefs.getString(PREF_FAVORITES, "")));
         String[] names = new String[apps.size()];
         boolean[] checks = new boolean[apps.size()];
         for (int i = 0; i < apps.size(); i++) {
@@ -247,15 +261,12 @@ public class GestureSettingsActivity extends AppCompatActivity {
                 .setTitle("Favorite apps (up to 8)")
                 .setMultiChoiceItems(names, checks, (dialog, which, isChecked) -> checks[which] = isChecked)
                 .setPositiveButton("Save", (dialog, which) -> {
-                    StringBuilder sb = new StringBuilder();
-                    int n = 0;
-                    for (int i = 0; i < apps.size() && n < 8; i++) {
-                        if (!checks[i]) continue;
-                        if (sb.length() > 0) sb.append(",");
-                        sb.append(apps.get(i).pkg);
-                        n++;
+                    List<String> picked = new ArrayList<>();
+                    for (int i = 0; i < apps.size(); i++) {
+                        if (checks[i]) picked.add(apps.get(i).pkg);
                     }
-                    save(PREF_FAVORITES, sb.toString());
+                    // The core keeps the first 8.
+                    save(PREF_FAVORITES, SettingsCore.favorites(String.join(",", picked), null).csv);
                 })
                 .setNegativeButton("Cancel", null)
                 .show();

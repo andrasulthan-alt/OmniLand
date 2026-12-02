@@ -13,6 +13,7 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.SettingsCore;
 import com.theglitchh.NothingLand.utils.CutoutPosition;
 import com.google.android.material.imageview.ShapeableImageView;
 import com.google.android.material.slider.Slider;
@@ -79,90 +80,19 @@ public class OverlayLayoutSettingActivity extends AppCompatActivity {
         y = findViewById(R.id.seekbar_y);
         val_y = findViewById(R.id.val_y);
 
-        add_w.setOnClickListener(l -> {
-            int v = (int) w.getValue();
-            v += 1;
-            if (v >= w.getValueTo()) v = (int) w.getValueTo();
-            if (v <= w.getValueFrom()) v = (int) w.getValueFrom();
-            w.setValue(v);
-            onChange();
-        });
-        sub_w.setOnClickListener(l -> {
-            int v = (int) w.getValue();
-            v -= 1;
-            if (v >= w.getValueTo()) v = (int) w.getValueTo();
-            if (v <= w.getValueFrom()) v = (int) w.getValueFrom();
-            w.setValue(v);
-            onChange();
-        });
-        add_h.setOnClickListener(l -> {
-            int v = (int) h.getValue();
-            v += 1;
-            if (v >= h.getValueTo()) v = (int) h.getValueTo();
-            if (v <= h.getValueFrom()) v = (int) h.getValueFrom();
-            h.setValue(v);
-            onChange();
-        });
-        sub_h.setOnClickListener(l -> {
-            int v = (int) h.getValue();
-            v -= 1;
-            if (v >= h.getValueTo()) v = (int) h.getValueTo();
-            if (v <= h.getValueFrom()) v = (int) h.getValueFrom();
-            h.setValue(v);
-            onChange();
-        });
-        add_gap.setOnClickListener(l -> {
-            int v = (int) gap.getValue();
-            v += 1;
-            if (v >= gap.getValueTo()) v = (int) gap.getValueTo();
-            if (v <= gap.getValueFrom()) v = (int) gap.getValueFrom();
-            gap.setValue(v);
-            onChange();
-        });
-        sub_gap.setOnClickListener(l -> {
-            int v = (int) gap.getValue();
-            v -= 1;
-            if (v >= gap.getValueTo()) v = (int) gap.getValueTo();
-            if (v <= gap.getValueFrom()) v = (int) gap.getValueFrom();
-            gap.setValue(v);
-            onChange();
-        });
         add_y = findViewById(R.id.add_y);
         sub_y = findViewById(R.id.sub_y);
-
-        add_y.setOnClickListener(l -> {
-            float v = y.getValue();
-            v += 0.1;
-            if (v >= y.getValueTo()) v = y.getValueTo();
-            if (v <= y.getValueFrom()) v = y.getValueFrom();
-            y.setValue(v);
-            onChange();
-        });
-        sub_y.setOnClickListener(l -> {
-            float v = y.getValue();
-            v -= 0.1;
-            if (v >= y.getValueTo()) v = y.getValueTo();
-            if (v <= y.getValueFrom()) v = y.getValueFrom();
-            y.setValue(v);
-            onChange();
-        });
-        add_x.setOnClickListener(l -> {
-            float v = x.getValue();
-            v += 0.1;
-            if (Math.abs(v) < 0.1) v = 0;
-            if (v >= x.getValueTo()) v = x.getValueTo();
-            if (v <= x.getValueFrom()) v = x.getValueFrom();
-            x.setValue(v);
-            onChange();
-        });
-        sub_x.setOnClickListener(l -> {
-            float v = x.getValue();
-            v -= 0.1;
-            if (v >= x.getValueTo()) v = x.getValueTo();
-            if (v <= x.getValueFrom()) v = x.getValueFrom();
-            x.setValue(v);
-            onChange();
-        });
+        // One step per tap, kept in range (the core also removes float drift).
+        add_w.setOnClickListener(l -> step(w, "overlay_w", 1, 1f));
+        sub_w.setOnClickListener(l -> step(w, "overlay_w", -1, 1f));
+        add_h.setOnClickListener(l -> step(h, "overlay_h", 1, 1f));
+        sub_h.setOnClickListener(l -> step(h, "overlay_h", -1, 1f));
+        add_gap.setOnClickListener(l -> step(gap, "overlay_gap", 1, 1f));
+        sub_gap.setOnClickListener(l -> step(gap, "overlay_gap", -1, 1f));
+        add_y.setOnClickListener(l -> step(y, "overlay_y", 1, 0.1f));
+        sub_y.setOnClickListener(l -> step(y, "overlay_y", -1, 0.1f));
+        add_x.setOnClickListener(l -> step(x, "overlay_x", 1, 0.1f));
+        sub_x.setOnClickListener(l -> step(x, "overlay_x", -1, 0.1f));
 
         y.addOnChangeListener((slider, value, fromUser) -> {
             if (fromUser) onChange();
@@ -180,28 +110,40 @@ public class OverlayLayoutSettingActivity extends AppCompatActivity {
             if (fromUser) onChange();
         });
 
-        gap.setValue(sharedPreferences.getFloat("overlay_gap", 50));
-        w.setValue(sharedPreferences.getFloat("overlay_w", 83));
-        h.setValue(sharedPreferences.getFloat("overlay_h", 40));
         // Same defaults as the island itself: centred on the front camera if the phone has one.
-        float[] cutoutDefault = CutoutPosition.compute(this, sharedPreferences.getFloat("overlay_h", 40));
+        SettingsCore.Layout stored = SettingsCore.layout(sharedPreferences, CutoutPosition.LEGACY_X, CutoutPosition.LEGACY_Y, false);
+        float[] cutoutDefault = CutoutPosition.compute(this, stored.h);
         final float defaultX = cutoutDefault != null ? cutoutDefault[0] : CutoutPosition.LEGACY_X;
         final float defaultY = cutoutDefault != null ? cutoutDefault[1] : CutoutPosition.LEGACY_Y;
-        x.setValue(sharedPreferences.getFloat("overlay_x", defaultX));
-        y.setValue(sharedPreferences.getFloat("overlay_y", defaultY));
+        // Values come back inside the sliders' ranges: a stored value outside them
+        // made the slider throw and closed this screen.
+        apply(SettingsCore.layout(sharedPreferences, defaultX, defaultY, false));
         updateTexts();
         findViewById(R.id.reset_btn).setOnClickListener(l -> {
-            gap.setValue(40);
-            w.setValue(100);
-            h.setValue(40);
-            x.setValue(defaultX);
-            y.setValue(defaultY);
+            // The island's own defaults (83 x 40 dp, 50 dp gap, on the camera).
+            apply(SettingsCore.layout(sharedPreferences, defaultX, defaultY, true));
             onChange();
         });
 
     }
 
     TextView val_w;
+
+    private void apply(SettingsCore.Layout l) {
+        gap.setValue(l.gap);
+        w.setValue(l.w);
+        h.setValue(l.h);
+        x.setValue(l.x);
+        y.setValue(l.y);
+    }
+
+    /** A +/- button: one step, kept inside the slider's range. */
+    private void step(Slider s, String key, int direction, float fallbackStep) {
+        Float next = SettingsCore.layoutStep(key, s.getValue(), direction);
+        float v = next != null ? next : s.getValue() + direction * fallbackStep;
+        s.setValue(Math.max(s.getValueFrom(), Math.min(s.getValueTo(), v)));
+        onChange();
+    }
 
     @SuppressLint("SetTextI18n")
     private void updateTexts() {
