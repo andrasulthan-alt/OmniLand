@@ -49,10 +49,9 @@ import com.google.android.material.imageview.ShapeableImageView;
 import com.google.android.material.tabs.TabLayout;
 
 import org.json.JSONArray;
-import org.ocpsoft.prettytime.PrettyTime;
+import com.theglitchh.NothingLand.utils.Ago;
 
 import java.util.ArrayList;
-import java.util.Date;
 
 
 public class NotificationPlugin extends BasePlugin {
@@ -385,8 +384,7 @@ public class NotificationPlugin extends BasePlugin {
                 String name = meta.getAll().getString("name");
                 if (name != null) stringBuilder.append(name).append(" • ");
                 long since = meta.getAll().getLong("time");
-                PrettyTime p = new PrettyTime();
-                stringBuilder.append(p.format(new Date(since)));
+                stringBuilder.append(Ago.of(since));
                 ((TextView) mView.findViewById(R.id.author)).setText(stringBuilder.toString());
             }
             update();
