@@ -11,8 +11,8 @@ android {
         applicationId "io.github.andrasulthan_alt.omniland"
         minSdk 26
         targetSdk 33
-        versionCode 15
-        versionName "1.0.1"
+        versionCode 16
+        versionName "1.0.2"
         // Repo the in-app update checker looks at for new releases.
         buildConfigField "String", "UPDATE_REPO", "\"andrasulthan-alt/OmniLand\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -34,15 +34,22 @@ android {
     }
 
     buildTypes {
+        // R8 strips the unused parts of AndroidX/Material and unused resources: the
+        // APK was mostly library code. Debug builds shrink too, so the device test
+        // runs the same shrunk code that ships.
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             buildConfigField "Boolean", "AUTO_UPDATE", "true"
             if (System.getenv("OMNILAND_KEYSTORE_PATH")) {
                 signingConfig signingConfigs.release
             }
         }
         debug {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             buildConfigField "Boolean", "AUTO_UPDATE", "true"
         }
     }
@@ -70,11 +77,12 @@ android {
 // so refuse to build one.
 tasks.register('checkRustCore') {
     doLast {
-        def abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86']
+        // No 32-bit x86: no Android 12+ device runs it (x86_64 stays for emulators/Chromebooks).
+        def abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64']
         def missing = abis.findAll { !file("src/main/jniLibs/${it}/libomniland.so").exists() }
         if (!missing.isEmpty()) {
             throw new GradleException("Rust core missing for ${missing}. Build it first: " +
-                    "cd rust && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -P 26 " +
+                    "cd rust && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 " +
                     "-o ../app/src/main/jniLibs build --release -p omniland-android")
         }
     }
@@ -96,8 +104,5 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.3'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.4.0'
-    implementation 'org.apache.commons:commons-lang3:3.12.0'
     implementation 'com.android.volley:volley:1.2.1'
-    implementation 'org.ocpsoft.prettytime:prettytime:5.0.2.Final'
-    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.6.10'
 }
