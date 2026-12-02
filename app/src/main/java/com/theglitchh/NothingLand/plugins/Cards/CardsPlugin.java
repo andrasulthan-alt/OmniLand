@@ -20,12 +20,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.SettingsCore;
 import com.theglitchh.NothingLand.plugins.BasePlugin;
 import com.theglitchh.NothingLand.services.OverlayService;
 import com.theglitchh.NothingLand.utils.CallBack;
 import com.theglitchh.NothingLand.utils.QuickActions;
 import com.theglitchh.NothingLand.utils.SettingStruct;
 import com.theglitchh.NothingLand.views.DotSliderDrawable;
+
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 
@@ -211,39 +214,123 @@ public class CardsPlugin extends BasePlugin {
 
     private boolean askedWriteSettings = false;
 
+    /**
+     * The phone's highest brightness setting value. Most use 255, some a finer
+     * scale (e.g. 2047), where a 0-255 slider only reached a dim part of the range.
+     */
+    private static int brightnessSettingMax() {
+        try {
+            android.content.res.Resources sys = android.content.res.Resources.getSystem();
+            int id = sys.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
+            if (id != 0) return sys.getInteger(id);
+        } catch (Throwable ignored) {
+        }
+        return 255;
+    }
+
+    /** True when brightness may be changed; otherwise asks for the permission once. */
+    private boolean canWriteSettings() {
+        if (Settings.System.canWrite(ctx)) return true;
+        // Ask once per drag, not on every slider step.
+        if (askedWriteSettings) return false;
+        askedWriteSettings = true;
+        Toast.makeText(ctx, "Allow OmniLand to modify system settings for brightness", Toast.LENGTH_SHORT).show();
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+            i.setData(android.net.Uri.parse("package:" + ctx.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Exception ignored) {
+        }
+        close();
+        return false;
+    }
+
+    private boolean autoBrightness() {
+        try {
+            return Settings.System.getInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE)
+                    == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void showAuto(TextView tv, boolean on) {
+        tv.setText(SettingsCore.autoLabel(on));
+        tv.setTextColor(on ? DotSliderDrawable.NOTHING_RED : ctx.textColor);
+        tv.setAlpha(on ? 1f : 0.45f);
+    }
+
     private void buildSlidersCard() {
         askedWriteSettings = false;
-        // Brightness
-        panel.addView(label("Brightness"));
+        // Brightness. Moving the slider has to switch adaptive brightness off (the phone
+        // ignores a set level otherwise), so the "AUTO" switch next to the caption shows
+        // that and turns it back on; before, it stayed off for good.
+        LinearLayout head = new LinearLayout(ctx);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.BOTTOM);
+        head.addView(label("Brightness"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView auto = label("Auto");
+        auto.setPadding(ctx.dpToInt(16), ctx.dpToInt(8), 0, ctx.dpToInt(2));
+        showAuto(auto, autoBrightness());
+        auto.setOnClickListener(v -> {
+            resetAutoClose();
+            if (!canWriteSettings()) return;
+            boolean on = !autoBrightness();
+            try {
+                Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        on ? Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC : Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                showAuto(auto, on);
+            } catch (Exception e) {
+                Log.w("CardsPlugin", "Auto brightness failed", e);
+            }
+        });
+        head.addView(auto, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Read the phone once; the core turns it into the card (ranges, values, notes).
         int brightness = 128;
         try {
             brightness = Settings.System.getInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
         } catch (Exception ignored) {
         }
-        slider(255, brightness, new OnChange() {
+        final AudioManager audio = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        int volMax = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int vol = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        final int torchMax = QuickActions.torchMaxLevel(ctx);
+        final int sdk = android.os.Build.VERSION.SDK_INT;
+        final int phoneBrightMax = SettingsCore.brightnessMax(brightnessSettingMax());
+        JSONObject card = SettingsCore.slidersCard(brightness, phoneBrightMax, autoBrightness(), vol, volMax,
+                QuickActions.isTorchOn(), QuickActions.torchStrength(ctx), torchMax, sdk);
+        JSONObject b = card != null ? card.optJSONObject("brightness") : null;
+        JSONObject v = card != null ? card.optJSONObject("volume") : null;
+        JSONObject t = card != null ? card.optJSONObject("torch") : null;
+        // Limits read once here: the sliders apply them per step without asking the core
+        // (same rules as settings.brightness_change / volume_change / torch_change).
+        final int brightMin = b != null ? b.optInt("min", 1) : 1;
+        final int brightMax = b != null ? b.optInt("max", phoneBrightMax) : phoneBrightMax;
+        final int volumeMax = v != null ? v.optInt("max", volMax) : volMax;
+        final int torchSliderMax = t != null ? t.optInt("max", torchMax) : torchMax;
+        final boolean torchLevels = t != null ? t.optBoolean("levels", false)
+                : torchMax > 1 && sdk >= android.os.Build.VERSION_CODES.TIRAMISU;
+        // Listing the cameras is slow: find the flashlight once per card.
+        final String torchId = QuickActions.torchCameraId(ctx);
+
+        slider(brightMax, b != null ? b.optInt("value", brightness) : brightness, new OnChange() {
             @Override
             public void onProgressChanged(SeekBar sb, int value, boolean fromUser) {
                 if (!fromUser) return;
                 resetAutoClose();
-                if (!Settings.System.canWrite(ctx)) {
-                    // Ask once per drag, not on every slider step.
-                    if (askedWriteSettings) return;
-                    askedWriteSettings = true;
-                    Toast.makeText(ctx, "Allow OmniLand to modify system settings for brightness", Toast.LENGTH_SHORT).show();
-                    try {
-                        Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
-                        i.setData(android.net.Uri.parse("package:" + ctx.getPackageName()));
-                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        ctx.startActivity(i);
-                    } catch (Exception ignored) {
-                    }
-                    close();
-                    return;
-                }
+                if (!canWriteSettings()) return;
                 try {
-                    Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
-                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
-                    Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, Math.max(1, value));
+                    // A set level is ignored while adaptive brightness is on.
+                    if (autoBrightness()) {
+                        Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
+                                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                        showAuto(auto, false);
+                    }
+                    int level = Math.max(brightMin, Math.min(brightMax, value));
+                    Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, level);
                 } catch (Exception e) {
                     Log.w("CardsPlugin", "Brightness failed", e);
                 }
@@ -251,15 +338,14 @@ public class CardsPlugin extends BasePlugin {
         });
 
         // Media volume
-        final AudioManager audio = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
         panel.addView(label("Media volume"));
-        slider(audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), audio.getStreamVolume(AudioManager.STREAM_MUSIC), new OnChange() {
+        slider(volumeMax, v != null ? v.optInt("value", vol) : vol, new OnChange() {
             @Override
             public void onProgressChanged(SeekBar sb, int value, boolean fromUser) {
                 if (!fromUser) return;
                 resetAutoClose();
                 try {
-                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0);
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(0, Math.min(volumeMax, value)), 0);
                 } catch (Exception e) {
                     Log.w("CardsPlugin", "Volume failed", e);
                 }
@@ -268,39 +354,60 @@ public class CardsPlugin extends BasePlugin {
 
         // Flashlight: brightness levels when the phone supports them (Android 13+ and
         // a camera driver that reports them), otherwise a simple on/off slider.
-        final int torchMax = QuickActions.torchMaxLevel(ctx);
-        String torchNote;
-        if (torchMax > 1) {
-            torchNote = torchMax + " levels";
-        } else if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-            torchNote = "On/off only. Brightness levels need Android 13+";
-        } else {
-            torchNote = "On/off only. This phone doesn't offer brightness levels to apps";
-        }
         panel.addView(label("Flashlight"));
-        panel.addView(note(torchNote));
-        slider(torchMax, QuickActions.torchLevel(ctx), new OnChange() {
+        if (t != null) panel.addView(note(t.optString("note", "")));
+        slider(torchSliderMax,
+                t != null ? t.optInt("value", 0) : (QuickActions.isTorchOn() ? torchMax : 0), new OnChange() {
             @Override
             public void onProgressChanged(SeekBar sb, int value, boolean fromUser) {
                 if (!fromUser) return;
                 resetAutoClose();
-                // Change brightness live while dragging, like the iPhone flashlight.
-                if (torchMax > 1) QuickActions.setTorchLevel(ctx, value);
+                // Change brightness live while dragging, like the iPhone flashlight
+                // (phones with levels only; on/off waits for the release).
+                if (!torchLevels) return;
+                if (value <= 0) QuickActions.applyTorch(ctx, torchId, "off", 0);
+                else QuickActions.applyTorch(ctx, torchId, "strength", Math.min(value, torchSliderMax));
             }
 
             @Override
             public void onStopTrackingTouch(SeekBar sb) {
-                QuickActions.setTorchLevel(ctx, sb.getProgress());
+                // Once per drag: the core decides the final state.
+                int value = sb.getProgress();
+                JSONObject how = SettingsCore.torchChange(value, torchMax, sdk, true);
+                if (how != null) {
+                    QuickActions.applyTorch(ctx, torchId, how.optString("mode", "none"), how.optInt("level", 1));
+                } else if (value <= 0) {
+                    QuickActions.applyTorch(ctx, torchId, "off", 0);
+                } else {
+                    QuickActions.applyTorch(ctx, torchId, torchLevels ? "strength" : "on",
+                            Math.min(value, torchSliderMax));
+                }
             }
         });
     }
 
-    private void buildAppsCard() {
+    /**
+     * Favorite apps that can still be opened (max 8). Uninstalled ones used to leave
+     * holes and empty rows in the card.
+     */
+    private SettingsCore.Favorites favoriteApps() {
         String csv = ctx.sharedPreferences.getString("favorite_apps", "");
-        ArrayList<String> pkgs = new ArrayList<>();
-        if (csv != null) {
-            for (String p : csv.split(",")) if (!p.trim().isEmpty()) pkgs.add(p.trim());
+        // Which of the listed apps are still installed; the core cleans up the rest
+        // (duplicates, empty items, more than 8).
+        PackageManager pm = ctx.getPackageManager();
+        ArrayList<String> installed = new ArrayList<>();
+        for (String pkg : SettingsCore.splitList(csv)) {
+            try {
+                pm.getApplicationInfo(pkg, 0);
+                installed.add(pkg);
+            } catch (Exception ignored) {
+            }
         }
+        return SettingsCore.favorites(csv, installed);
+    }
+
+    private void buildAppsCard() {
+        ArrayList<String> pkgs = favoriteApps().apps;
         if (pkgs.isEmpty()) {
             TextView tv = label("No favorite apps yet. Choose them in OmniLand → Gestures and quick cards.");
             tv.setGravity(Gravity.CENTER);
@@ -342,13 +449,8 @@ public class CardsPlugin extends BasePlugin {
     // ---------------------------------------------------------------- expand / collapse
 
     private int expandedHeight() {
-        if (CARD_APPS.equals(card)) {
-            String csv = ctx.sharedPreferences.getString("favorite_apps", "");
-            int n = csv == null || csv.trim().isEmpty() ? 0 : csv.split(",").length;
-            int rows = Math.max(1, (Math.min(n, 8) + 3) / 4);
-            return ctx.statusBarHeight + ctx.dpToInt(30 + rows * 68);
-        }
-        return ctx.statusBarHeight + ctx.dpToInt(215);
+        if (CARD_APPS.equals(card)) return ctx.statusBarHeight + ctx.dpToInt(favoriteApps().heightDp);
+        return ctx.statusBarHeight + ctx.dpToInt(SettingsCore.slidersHeightDp());
     }
 
     private final CallBack startCallBack = new CallBack() {
@@ -388,7 +490,7 @@ public class CardsPlugin extends BasePlugin {
     public void onExpand() {
         if (expanded || mView == null) return;
         expanded = true;
-        ctx.animateOverlay(expandedHeight(), ctx.metrics.widthPixels - ctx.dpToInt(15), true, startCallBack, endCallBack, false);
+        ctx.animateOverlay(expandedHeight(), ctx.expandedWidth(), true, startCallBack, endCallBack, false);
     }
 
     private void collapse() {
