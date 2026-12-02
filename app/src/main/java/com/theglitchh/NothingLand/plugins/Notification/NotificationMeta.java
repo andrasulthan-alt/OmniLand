@@ -1,8 +1,12 @@
 package com.theglitchh.NothingLand.plugins.Notification;
 
+import android.app.KeyguardManager;
+import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.os.Bundle;
+
+import com.theglitchh.NothingLand.core.NotifyCore;
 
 public class NotificationMeta {
     private String title;
@@ -17,6 +21,32 @@ public class NotificationMeta {
         this.icon_drawable = icon;
         this.id = id;
         this.all = all;
+    }
+
+    /** True while the phone is locked. */
+    public static boolean locked(Context c) {
+        try {
+            KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * The title and text to show right now. While the phone is locked and the user
+     * (or the app) hides sensitive content on the lock screen, the core picks the
+     * public version (or the app name and "Contents hidden") instead.
+     */
+    public NotifyCore.Shown shown(Context c) {
+        boolean redact = all != null && all.getBoolean("redact", false);
+        if (!redact) return new NotifyCore.Shown(false, title, description);
+        boolean locked = locked(c);
+        NotifyCore.Shown s = NotifyCore.shown(title, description, true, locked,
+                all.getString("public_title"), all.getString("public_body"), all.getString("name"));
+        if (s != null) return s;
+        // Core unavailable: hide everything but the app name while locked.
+        return locked ? new NotifyCore.Shown(true, all.getString("name"), "") : new NotifyCore.Shown(false, title, description);
     }
 
     public Bundle getAll() {

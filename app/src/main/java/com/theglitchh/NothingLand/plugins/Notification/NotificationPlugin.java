@@ -36,22 +36,23 @@ import androidx.core.app.NotificationCompat;
 import androidx.viewpager.widget.ViewPager;
 
 import com.theglitchh.NothingLand.activities.NotificationManageActivity;
+import com.theglitchh.NothingLand.core.NotifyCore;
+import com.theglitchh.NothingLand.core.SettingsCore;
 import com.theglitchh.NothingLand.utils.Broadcasts;
 import com.theglitchh.NothingLand.utils.CallBack;
 import com.theglitchh.NothingLand.R;
 import com.theglitchh.NothingLand.plugins.BasePlugin;
 import com.theglitchh.NothingLand.services.OverlayService;
-import com.theglitchh.NothingLand.utils.adapters.NotificationManageAppsAdapter;
 import com.theglitchh.NothingLand.utils.adapters.NotificationViewPagerAdapter;
 import com.theglitchh.NothingLand.utils.SettingStruct;
 import com.google.android.material.imageview.ShapeableImageView;
 import com.google.android.material.tabs.TabLayout;
 
+import org.json.JSONArray;
 import org.ocpsoft.prettytime.PrettyTime;
 
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.Optional;
 
 
 public class NotificationPlugin extends BasePlugin {
@@ -66,22 +67,41 @@ public class NotificationPlugin extends BasePlugin {
     private final BroadcastReceiver broadcastReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (intent.getAction() == null || intent.getExtras() == null) return;
             if (intent.getAction().equals(context.getPackageName() + ".NOTIFICATION_POSTED")) {
                 Bundle extras = intent.getExtras();
-                if (!enabled_apps.contains(extras.getString("package_name"))) return;
-                // System and "app is running" notifications don't belong in the island.
-                if (Notification.CATEGORY_SYSTEM.equals(extras.getString("category")) || Notification.CATEGORY_SERVICE
-                        .equals(extras.getString("category"))) return;
-                handleNotificationUpdate(extras.getString("title"), extras.getString("body"), extras.getString("package_name"),
-                        extras.getInt("id"), extras);
+                boolean island = extras.getBoolean("island", true);
+                String pkg = extras.getString("package_name");
+                String title = extras.getString("title", "");
+                String body = extras.getString("body", "");
+                // Per-app list, system notifications, silent updates: decided by the core
+                // (with a plain Java rule when the core is missing).
+                String what = NotifyCore.accept(island, pkg, enabledApps, extras.getString("category"),
+                        title, body, extras.getBoolean("silent", false));
+                switch (what) {
+                    case NotifyCore.ACCEPT_REMOVE:
+                        // Became ongoing, silent, a media player, ...: drop an older copy if we show one.
+                        handleNotificationUpdate(extras.getString("key"), extras.getInt("id"));
+                        break;
+                    case NotifyCore.ACCEPT_REFRESH:
+                        refreshNotification(title, body, extras.getInt("id"), extras);
+                        break;
+                    case NotifyCore.ACCEPT_SHOW:
+                        handleNotificationUpdate(title, body, pkg, extras.getInt("id"), extras);
+                        break;
+                    default:
+                        break;
+                }
             }
-            if (intent.getAction().equals(context.getPackageName() + ".NOTIFICATION_REMOVED")) {
+            if (intent.getAction().equals(context.getPackageName() + ".NOTIFICATION_REMOVED")
+                    || intent.getAction().equals(context.getPackageName() + ".NOTIFICATION_HIDE")) {
                 Bundle extras = intent.getExtras();
                 handleNotificationUpdate(extras.getString("key"), extras.getInt("id"));
             }
             if (intent.getAction().equals(context.getPackageName() + ".NOTIFICATION_APPS_UPDATE")) {
-                NotificationPlugin.this.context.sharedPreferences.putString("notifications_apps", intent.getExtras().getString("apps"));
-                enabled_apps = NotificationManageAppsAdapter.parseEnabledApps(intent.getExtras().getString("apps"));
+                String apps = intent.getExtras().getString("apps", SettingsCore.notifyAppsDefault());
+                NotificationPlugin.this.context.sharedPreferences.putString("notifications_apps", apps);
+                enabledApps = apps;
             }
         }
     };
@@ -94,9 +114,11 @@ public class NotificationPlugin extends BasePlugin {
         IntentFilter filter = new IntentFilter();
         filter.addAction(context.getPackageName() + ".NOTIFICATION_POSTED");
         filter.addAction(context.getPackageName() + ".NOTIFICATION_REMOVED");
+        filter.addAction(context.getPackageName() + ".NOTIFICATION_HIDE");
         filter.addAction(context.getPackageName() + ".NOTIFICATION_APPS_UPDATE");
         Broadcasts.register(context, broadcastReceiver, filter);
-        enabled_apps = NotificationManageAppsAdapter.parseEnabledApps(context.sharedPreferences.getString("notifications_apps", ""));
+        // Never set (fresh install): every app.
+        enabledApps = context.sharedPreferences.getString(SettingsCore.NOTIFY_APPS, SettingsCore.notifyAppsDefault());
     }
 
     NotificationMeta meta;
@@ -123,27 +145,90 @@ public class NotificationPlugin extends BasePlugin {
         return settingStructs;
     }
 
-    /** Notifications are matched by their unique key; ids alone clash between apps. */
-    private static boolean same(NotificationMeta m, String key, int id) {
-        String k = m.getAll() != null ? m.getAll().getString("key") : null;
-        if (key != null && k != null) return key.equals(k);
-        return m.getId() == id;
-    }
-
     private static String keyOf(NotificationMeta m) {
         return m.getAll() != null ? m.getAll().getString("key") : null;
     }
 
-    private void handleNotificationUpdate(String key, int id) {
-        Optional<NotificationMeta> to_remove = notificationArrayList.stream().filter(x -> same(x, key, id)).findFirst();
-        to_remove.ifPresent(notificationMeta -> notificationArrayList.remove(notificationMeta));
-        if (notificationArrayList.size() > 0) meta = notificationArrayList.get(0);
-        else meta = null;
-        if (adapter != null) adapter.notifyDataSetChanged();
-        update();
+    /** The list as the core sees it: [{key, id}]. */
+    private JSONArray listArgs() {
+        JSONArray a = new JSONArray();
+        for (NotificationMeta m : notificationArrayList) a.put(NotifyCore.item(keyOf(m), m.getId()));
+        return a;
     }
 
-    private ArrayList<String> enabled_apps = new ArrayList<>();
+    /** Index of the same notification: by its unique key (ids alone clash between apps). */
+    private int indexOf(String key, int id) {
+        if (notificationArrayList.isEmpty()) return -1;
+        int i = NotifyCore.find(key, id, listArgs());
+        if (i >= 0 || key == null) return i;
+        // Core unavailable: by key only.
+        for (int j = 0; j < notificationArrayList.size(); j++) {
+            if (key.equals(keyOf(notificationArrayList.get(j)))) return j;
+        }
+        return -1;
+    }
+
+    private void handleNotificationUpdate(String key, int id) {
+        // Every removed notification in the phone passes here: skip the core when there is nothing.
+        if (notificationArrayList.isEmpty()) return;
+        int current = meta == null ? -1 : notificationArrayList.indexOf(meta);
+        int[] plan = NotifyCore.remove(key, id, listArgs(), current, meta == null);
+        if (plan == null) {
+            // Core unavailable: remove it, show the first one left.
+            int i = indexOf(key, id);
+            if (i < 0) return;
+            plan = new int[]{i, notificationArrayList.size() > 1 ? 0 : -1, 1};
+        }
+        // Not one of ours (another app's notification went away): nothing changes, so
+        // the island must not re-animate.
+        if (plan[0] < 0 || plan[0] >= notificationArrayList.size()) return;
+        notificationArrayList.remove(plan[0]);
+        NotificationMeta next = plan[1] >= 0 && plan[1] < notificationArrayList.size()
+                ? notificationArrayList.get(plan[1]) : null;
+        meta = next;
+        if (adapter != null) adapter.notifyDataSetChanged();
+        syncPager();
+        // Only the shown notification changing needs the island to update.
+        if (plan[2] != 0) update();
+    }
+
+    /** Keeps the visible page on the current notification, so a tap opens what is shown. */
+    private boolean syncingPager = false;
+
+    private void syncPager() {
+        if (mView == null || meta == null) return;
+        int i = notificationArrayList.indexOf(meta);
+        if (i < 0) return;
+        ViewPager pager = mView.findViewById(R.id.text_info);
+        if (pager == null || pager.getAdapter() == null || pager.getCurrentItem() == i) return;
+        syncingPager = true;
+        try {
+            pager.setCurrentItem(i, false);
+        } catch (Exception ignored) {
+        } finally {
+            syncingPager = false;
+        }
+    }
+
+    /** New text for a notification the island already shows, without popping it up again. */
+    private void refreshNotification(String title, String description, int id, Bundle all) {
+        if (title == null) title = "";
+        if (description == null) description = "";
+        if (title.isEmpty() && description.isEmpty()) return;
+        int i = indexOf(all.getString("key"), id);
+        if (i < 0) return;
+        NotificationMeta old = notificationArrayList.get(i);
+        if (old.getAll() != null) all.putString("name", old.getAll().getString("name"));
+        NotificationMeta fresh = new NotificationMeta(title, description, id, old.getIcon_drawable(), all);
+        notificationArrayList.set(i, fresh);
+        if (meta == old) meta = fresh;
+        if (adapter != null) adapter.notifyDataSetChanged();
+        syncPager();
+        if (meta == fresh) updateLayout();
+    }
+
+    /** The "notifications_apps" setting as stored: packages separated by commas, or "all". */
+    private String enabledApps = "";
 
     private void handleNotificationUpdate(String title, String description, String packagename, int id, Bundle all) {
         if (title == null) title = "";
@@ -159,14 +244,23 @@ public class NotificationPlugin extends BasePlugin {
             // do nothing lol
         }
         if (icon_d == null) {
-            return;
+            // Apps in a work profile or Samsung Secure Folder can't be looked up: use the
+            // notification's own icon instead of dropping the notification.
+            try {
+                Icon small = all.getParcelable("icon_small");
+                if (small != null) icon_d = small.loadDrawable(context);
+            } catch (Exception ignored) {
+            }
+            if (icon_d == null) icon_d = context.getDrawable(R.drawable.ic_baseline_message_24);
+            if (icon_d == null) return;
         }
+        int old = indexOf(all.getString("key"), id);
+        if (old >= 0) notificationArrayList.remove(old);
         meta = new NotificationMeta(title, description, id, icon_d, all);
-        final String key = all.getString("key");
-        Optional<NotificationMeta> meta1 = notificationArrayList.stream().filter(x -> same(x, key, id)).findFirst();
-        meta1.ifPresent(notificationMeta -> notificationArrayList.remove(notificationMeta));
         notificationArrayList.add(0, meta);
         if (adapter != null) adapter.notifyDataSetChanged();
+        // Show the new notification's page, so tapping opens the one that is shown.
+        syncPager();
         context.enqueue(this);
         update();
     }
@@ -239,16 +333,12 @@ public class NotificationPlugin extends BasePlugin {
                 });
             } else {
                 updateLayout();
-                int h = getRequiredHeight();
-                if (h == 0) h = 300;
-                else h = h + 150 + context.statusBarHeight;
-                h += context.dpToInt(20);
+                int[] size = expandedSize(getRequiredHeight());
+                int h = size[0];
                 mView.findViewById(R.id.text_info).getLayoutParams().height = h;
                 mView.findViewById(R.id.text_info).setLayoutParams(mView.findViewById(R.id.text_info).getLayoutParams());
-                context.animateOverlay(h, context.metrics.widthPixels - context.dpToInt(15), true, new CallBack(), new CallBack(), true);
-                int imgH = h / 2;
-                if (imgH > context.dpToInt(50)) imgH = context.dpToInt(50);
-                animateChild(true, imgH);
+                context.animateOverlay(h, context.expandedWidth(), true, new CallBack(), new CallBack(), true);
+                animateChild(true, size[1]);
             }
         } else {
             updateLayout();
@@ -274,7 +364,8 @@ public class NotificationPlugin extends BasePlugin {
             if (small_i != null) {
                 imageView1.setImageDrawable(small_i);
             }
-            if (large_i != null) imageView.setImageDrawable(large_i);
+            // A contact photo would give away who wrote while the content is hidden.
+            if (large_i != null && !meta.shown(context).hidden) imageView.setImageDrawable(large_i);
             else imageView.setImageDrawable(meta.getIcon_drawable());
             ((ImageView) mView.findViewById(R.id.cover2)).setImageTintList(ColorStateList.valueOf(context.textColor));
         }
@@ -283,6 +374,7 @@ public class NotificationPlugin extends BasePlugin {
     NotificationViewPagerAdapter adapter;
     private final ViewPager.SimpleOnPageChangeListener listener = new ViewPager.SimpleOnPageChangeListener() {
         public void onPageSelected(int position) {
+            if (syncingPager || position < 0 || position >= notificationArrayList.size()) return;
             meta = notificationArrayList.get(position);
             ViewPager pager = mView.findViewById(R.id.text_info);
             View v = (View) pager.findViewWithTag("mv_" + pager.getCurrentItem());
@@ -322,6 +414,7 @@ public class NotificationPlugin extends BasePlugin {
         pager.setClickable(false);
         TabLayout tabLayout = (TabLayout) mView.findViewById(R.id.tab_layout);
         tabLayout.setupWithViewPager(pager, true);
+        syncPager();
         update();
         return mView;
     }
@@ -377,7 +470,7 @@ public class NotificationPlugin extends BasePlugin {
             if (expanded) {
                 View v = mView.findViewById(R.id.text_info);
                 v.setVisibility(View.VISIBLE);
-                int width = View.MeasureSpec.makeMeasureSpec(context.metrics.widthPixels - context.dpToInt(15) - context.dpToInt(50) - context.dpToInt(10), View.MeasureSpec.EXACTLY);
+                int width = View.MeasureSpec.makeMeasureSpec(context.expandedWidth() - context.dpToInt(50) - context.dpToInt(10), View.MeasureSpec.EXACTLY);
                 int height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
                 v.measure(width, height);
                 v.getLayoutParams().width = v.getMeasuredWidth();
@@ -455,12 +548,9 @@ public class NotificationPlugin extends BasePlugin {
             if (expanded) {
                 mView.findViewById(R.id.tab_layout).setVisibility(View.VISIBLE);
                 if (shouldRedraw) {
-                    int h = getRequiredHeight();
-                    if (h == 0) h = 300;
-                    else h = h + 150 + context.statusBarHeight;
-                    h += context.dpToInt(20);
+                    int h = expandedSize(getRequiredHeight())[0];
                     shouldRedraw = false;
-                    context.animateOverlay(h, context.metrics.widthPixels - context.dpToInt(15), true, new CallBack(), new CallBack(), true);
+                    context.animateOverlay(h, context.expandedWidth(), true, new CallBack(), new CallBack(), true);
                 }
             } else {
                 ViewGroup.LayoutParams layoutParams = mView.getLayoutParams();
@@ -476,14 +566,25 @@ public class NotificationPlugin extends BasePlugin {
     public void onExpand() {
         if (expanded) return;
         expanded = true;
+        // Unlocked since the pages were drawn (or locked again): show or hide the content.
+        if (adapter != null && notificationArrayList.stream().anyMatch(x -> x.getAll() != null && x.getAll().getBoolean("redact", false))) {
+            adapter.notifyDataSetChanged();
+            syncPager();
+            updateLayout();
+        }
         DisplayMetrics metrics = context.metrics;
-        int h = getRequiredHeight();
-        if (h == 0) h = 300;
-        else h = h + 150 + context.statusBarHeight;
-        h += context.dpToInt(20);
-        context.animateOverlay(h, metrics.widthPixels - context.dpToInt(15), expanded, OverLayCallBackStart, overLayCallBackEnd, onChange, false);
+        int h = expandedSize(getRequiredHeight())[0];
+        context.animateOverlay(h, context.expandedWidth(), expanded, OverLayCallBackStart, overLayCallBackEnd, onChange, false);
         int imgH = context.dpToInt(50);
         animateChild(true, imgH);
+    }
+
+    /** {island height, icon size} for the expanded island, from the page's measured height. */
+    private int[] expandedSize(int contentHeight) {
+        int pad = context.dpToInt(20), maxImage = context.dpToInt(50);
+        int[] size = NotifyCore.expandedHeight(contentHeight, context.statusBarHeight, pad, maxImage);
+        // Core unavailable: a fixed size.
+        return size != null ? size : new int[]{300 + pad, maxImage};
     }
 
     private int getRequiredHeight() {
@@ -496,7 +597,7 @@ public class NotificationPlugin extends BasePlugin {
                 return 0;
             }
             ;
-            int width = View.MeasureSpec.makeMeasureSpec(context.metrics.widthPixels - context.dpToInt(15) - context.dpToInt(50) - context.dpToInt(10), View.MeasureSpec.AT_MOST);
+            int width = View.MeasureSpec.makeMeasureSpec(context.expandedWidth() - context.dpToInt(50) - context.dpToInt(10), View.MeasureSpec.AT_MOST);
             int height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
             v.measure(width, height);
             h = v.getMeasuredHeight();
