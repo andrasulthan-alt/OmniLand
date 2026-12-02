@@ -18,3 +18,8 @@ keystore/
 .fleet
 *.jks
 *.keystore
+# Rust core build output (CI builds the .so files)
+rust/target/
+app/src/main/jniLibs/
+# Python bytecode from the helper scripts
+__pycache__/
