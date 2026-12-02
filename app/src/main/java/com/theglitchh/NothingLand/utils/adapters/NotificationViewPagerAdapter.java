@@ -13,10 +13,9 @@ import com.theglitchh.NothingLand.core.NotifyCore;
 import com.theglitchh.NothingLand.plugins.Notification.NotificationMeta;
 import com.theglitchh.NothingLand.services.OverlayService;
 
-import org.ocpsoft.prettytime.PrettyTime;
+import com.theglitchh.NothingLand.utils.Ago;
 
 import java.util.ArrayList;
-import java.util.Date;
 
 public class NotificationViewPagerAdapter extends PagerAdapter {
     private ArrayList<NotificationMeta> notifications;
@@ -44,8 +43,7 @@ public class NotificationViewPagerAdapter extends PagerAdapter {
         String name = meta.getAll().getString("name");
         if (name != null) stringBuilder.append(name).append(" • ");
         long since = meta.getAll().getLong("time");
-        PrettyTime p = new PrettyTime();
-        stringBuilder.append(p.format(new Date(since)));
+        stringBuilder.append(Ago.of(since));
         ((TextView) mView.findViewById(R.id.author)).setText(stringBuilder.toString());
         int value = ctx.getAttr(androidx.appcompat.R.attr.colorPrimary);
         ((TextView) mView.findViewById(R.id.author)).setTextColor(value);
