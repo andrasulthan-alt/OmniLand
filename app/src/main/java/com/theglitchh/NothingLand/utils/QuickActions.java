@@ -12,6 +12,11 @@ import android.provider.MediaStore;
 import android.util.Log;
 import android.widget.Toast;
 
+import com.theglitchh.NothingLand.core.SettingsCore;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 /**
  * Actions that can be attached to gestures on the idle island (tap, double tap,
  * long press, swipes). Stored in settings as short ids; "app:<package>" opens an app.
@@ -32,7 +37,7 @@ public final class QuickActions {
     public static final String OPEN_APP = "app";
     public static final String APP_PREFIX = "app:";
 
-    /** Ids and labels shown in the gesture settings, in the same order. */
+    /** Ids and labels shown in the gesture settings, in the same order (the core has the same table). */
     public static final String[] IDS = {NONE, FLASHLIGHT, CAMERA, SLIDERS, APPS, HOME, BACK, RECENTS,
             NOTIFICATIONS, QUICK_SETTINGS, SCREENSHOT, LOCK, OPEN_APP};
     public static final String[] LABELS = {"Nothing", "Flashlight on/off", "Open camera",
@@ -45,15 +50,20 @@ public final class QuickActions {
 
     /** Human readable label for a stored action id. */
     public static String label(Context context, String action) {
+        String appLabel = null;
+        if (action != null && action.startsWith(APP_PREFIX)) {
+            try {
+                ApplicationInfo info = context.getPackageManager().getApplicationInfo(action.substring(APP_PREFIX.length()), 0);
+                appLabel = String.valueOf(context.getPackageManager().getApplicationLabel(info));
+            } catch (Exception ignored) {
+                // Uninstalled: the core shows the package name.
+            }
+        }
+        String core = SettingsCore.actionLabel(action, appLabel);
+        if (core != null) return core;
         if (action == null) return LABELS[0];
         if (action.startsWith(APP_PREFIX)) {
-            String pkg = action.substring(APP_PREFIX.length());
-            try {
-                ApplicationInfo info = context.getPackageManager().getApplicationInfo(pkg, 0);
-                return "Open " + context.getPackageManager().getApplicationLabel(info);
-            } catch (Exception e) {
-                return "Open " + pkg;
-            }
+            return "Open " + (appLabel != null ? appLabel : action.substring(APP_PREFIX.length()));
         }
         for (int i = 0; i < IDS.length; i++) {
             if (IDS[i].equals(action)) return LABELS[i];
@@ -68,10 +78,20 @@ public final class QuickActions {
     public static boolean run(AccessibilityService service, String action, CardOpener cards) {
         if (action == null || NONE.equals(action)) return false;
         try {
-            if (action.startsWith(APP_PREFIX)) {
-                return launchApp(service, action.substring(APP_PREFIX.length()));
-            }
-            switch (action) {
+            // The core resolves the stored id: "app" with a package, "unsupported" on
+            // phones too old for it, or the action itself.
+            JSONObject a = SettingsCore.action(action, Build.VERSION.SDK_INT);
+            String kind = a != null ? a.optString("kind", NONE) : action;
+            if (a == null && action.startsWith(APP_PREFIX)) kind = OPEN_APP;
+            switch (kind) {
+                case NONE:
+                    return false;
+                case OPEN_APP:
+                    return launchApp(service, a != null ? a.optString("pkg", "") : action.substring(APP_PREFIX.length()));
+                case "unsupported":
+                    Toast.makeText(service, a != null ? a.optString("message", "Not available on this phone")
+                            : "Not available on this phone", Toast.LENGTH_SHORT).show();
+                    return true;
                 case FLASHLIGHT:
                     toggleTorch(service);
                     return true;
@@ -82,7 +102,7 @@ public final class QuickActions {
                     return true;
                 case SLIDERS:
                 case APPS:
-                    if (cards != null) cards.openCard(action);
+                    if (cards != null) cards.openCard(kind);
                     return true;
                 case HOME:
                     return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
@@ -94,18 +114,13 @@ public final class QuickActions {
                     return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS);
                 case QUICK_SETTINGS:
                     return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS);
+                // Older phones get "unsupported" from the core before reaching these.
                 case SCREENSHOT:
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT);
-                    }
-                    Toast.makeText(service, "Screenshot needs Android 9 or newer", Toast.LENGTH_SHORT).show();
-                    return true;
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false;
+                    return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT);
                 case LOCK:
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
-                    }
-                    Toast.makeText(service, "Lock screen needs Android 9 or newer", Toast.LENGTH_SHORT).show();
-                    return true;
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false;
+                    return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
                 default:
                     return false;
             }
@@ -140,47 +155,58 @@ public final class QuickActions {
 
     /**
      * The camera whose flash we use as the flashlight. Phones with several cameras can
-     * report brightness levels on only one of them, so we check them all and prefer
-     * the back camera with the most brightness levels.
+     * report brightness levels on only one of them, so all are listed and the core
+     * picks (a back camera first, then the most brightness levels).
      */
     private static String backCameraWithFlash(CameraManager cm) throws Exception {
-        String best = null;
-        int bestLevels = 0;
-        boolean bestIsBack = false;
+        JSONArray cams = new JSONArray();
+        String firstWithFlash = null;
         for (String id : cm.getCameraIdList()) {
             CameraCharacteristics c = cm.getCameraCharacteristics(id);
-            if (!Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) continue;
+            boolean flash = Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+            if (flash && firstWithFlash == null) firstWithFlash = id;
             Integer facing = c.get(CameraCharacteristics.LENS_FACING);
-            boolean isBack = facing != null && facing == CameraCharacteristics.LENS_FACING_BACK;
             int levels = 1;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 Integer max = c.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
                 if (max != null && max > 1) levels = max;
             }
-            boolean better = best == null
-                    || (isBack && !bestIsBack)
-                    || (isBack == bestIsBack && levels > bestLevels);
-            if (better) {
-                best = id;
-                bestLevels = levels;
-                bestIsBack = isBack;
-            }
+            JSONObject o = new JSONObject();
+            o.put("id", id);
+            o.put("flash", flash);
+            o.put("back", facing != null && facing == CameraCharacteristics.LENS_FACING_BACK);
+            o.put("levels", levels);
+            cams.put(o);
         }
-        return best;
+        String best = SettingsCore.torchCamera(cams);
+        // Without the core: any camera with a flash.
+        return best != null ? best : firstWithFlash;
     }
 
-    /** Current flashlight brightness level (0 when off). */
-    public static int torchLevel(Context context) {
-        if (!torchOn) return 0;
+    /**
+     * The flashlight camera's id, or null when the phone has none. Looking it up lists
+     * every camera, so callers that set the flashlight often (a slider) keep it.
+     */
+    public static String torchCameraId(Context context) {
+        try {
+            return backCameraWithFlash((CameraManager) context.getSystemService(Context.CAMERA_SERVICE));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Current flashlight strength (Android 13+), or -1 when off or unknown. */
+    public static int torchStrength(Context context) {
+        if (!torchOn) return -1;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
                 CameraManager cm = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
                 String id = backCameraWithFlash(cm);
-                if (id != null) return Math.max(1, cm.getTorchStrengthLevel(id));
+                if (id != null) return cm.getTorchStrengthLevel(id);
             } catch (Exception ignored) {
             }
         }
-        return torchMaxLevel(context);
+        return -1;
     }
 
     public static void watchTorch(CameraManager cm) {
@@ -235,17 +261,26 @@ public final class QuickActions {
 
     /** Sets flashlight brightness (level 0 = off). Falls back to on/off on older phones. */
     public static void setTorchLevel(Context context, int level) {
-        if (level <= 0) {
+        int max = torchMaxLevel(context);
+        JSONObject how = SettingsCore.torchLevel(level, max, Build.VERSION.SDK_INT);
+        applyTorch(context, how != null ? how.optString("mode", "on") : (level <= 0 ? "off" : "on"),
+                how != null ? how.optInt("level", 1) : 1);
+    }
+
+    /** Sets the flashlight the way the core said: "off", "on" or "strength" with a level. */
+    public static void applyTorch(Context context, String mode, int level) {
+        if ("none".equals(mode)) return;
+        if ("off".equals(mode)) {
             setTorch(context, false);
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && torchMaxLevel(context) > 1) {
+        if ("strength".equals(mode) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
                 CameraManager cm = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
                 String id = backCameraWithFlash(cm);
                 if (id != null) {
                     watchTorch(cm);
-                    cm.turnOnTorchWithStrengthLevel(id, Math.min(level, torchMaxLevel(context)));
+                    cm.turnOnTorchWithStrengthLevel(id, level);
                     torchOn = true;
                     return;
                 }
@@ -254,5 +289,33 @@ public final class QuickActions {
             }
         }
         setTorch(context, true);
+    }
+
+    /**
+     * Same as {@link #applyTorch(Context, String, int)} on a known flashlight camera
+     * (from {@link #torchCameraId}), without listing the cameras again: used while a
+     * slider is dragged. A null id falls back to the lookup.
+     */
+    public static void applyTorch(Context context, String cameraId, String mode, int level) {
+        if (cameraId == null) {
+            applyTorch(context, mode, level);
+            return;
+        }
+        if ("none".equals(mode)) return;
+        try {
+            CameraManager cm = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+            watchTorch(cm);
+            if ("strength".equals(mode) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                cm.turnOnTorchWithStrengthLevel(cameraId, level);
+                torchOn = true;
+            } else {
+                boolean on = !"off".equals(mode);
+                cm.setTorchMode(cameraId, on);
+                torchOn = on;
+            }
+        } catch (Exception e) {
+            // Busy camera, or the id went away: the full path shows the right message.
+            applyTorch(context, mode, level);
+        }
     }
 }

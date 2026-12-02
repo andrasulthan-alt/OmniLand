@@ -2,12 +2,16 @@ package com.theglitchh.NothingLand.utils;
 
 import android.content.Context;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
-import android.util.TypedValue;
+import android.view.Display;
 import android.view.DisplayCutout;
+import android.view.Surface;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
+
+import com.theglitchh.NothingLand.core.LayoutCore;
 
 /**
  * Works out a default pill position centred on the front-camera cutout, so the
@@ -26,7 +30,7 @@ public final class CutoutPosition {
      * @param pillHeightDp height of the collapsed pill, in dp
      * @return {xPercent, yPercent} in the same units as the overlay_x / overlay_y
      * settings, or null when no top cutout can be detected (Android 10 and older,
-     * phones without a punch hole, or landscape).
+     * phones without a punch hole, or turned away from the natural orientation).
      */
     public static float[] compute(Context context, float pillHeightDp) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
@@ -42,22 +46,42 @@ public final class CutoutPosition {
             Rect screen = metrics.getBounds();
             if (screen.width() <= 0 || screen.height() <= 0) return null;
 
-            float pillHeightPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
-                    pillHeightDp, context.getResources().getDisplayMetrics());
-            // The pill is centred horizontally (Gravity.CENTER), so x is an offset from the middle.
-            float xPx = camera.exactCenterX() - screen.width() / 2f;
-            // Put the pill's vertical centre on the camera's centre.
-            float yPx = Math.max(0f, camera.exactCenterY() - pillHeightPx / 2f);
-
-            float xPercent = clamp(xPx / screen.width() * 100f, -50f, 50f);
-            float yPercent = clamp(yPx / screen.height() * 100f, 0f, 100f);
-            return new float[]{xPercent, yPercent};
+            // The maths (centre on the camera, clamp to the slider ranges) is in the core.
+            // The rotation tells it whether "top" is the screen's natural top edge.
+            return LayoutCore.cutout(camera.left, camera.top, camera.right, camera.bottom,
+                    screen.width(), screen.height(), pillHeightDp,
+                    context.getResources().getDisplayMetrics().density, displayRotation(context));
         } catch (Throwable t) {
             return null;
         }
     }
 
-    private static float clamp(float v, float min, float max) {
-        return Math.max(min, Math.min(max, v));
+    /**
+     * How far the main display is turned from its natural orientation, in degrees
+     * (0, 90, 180 or 270), or -1 when unknown. Natural is portrait on phones but
+     * landscape on tablets and some foldable inner screens.
+     */
+    public static int displayRotation(Context context) {
+        try {
+            // DisplayManager works from any context (the accessibility service too).
+            DisplayManager dm = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+            Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            if (d == null) return -1;
+            switch (d.getRotation()) {
+                case Surface.ROTATION_0:
+                    return 0;
+                case Surface.ROTATION_90:
+                    return 90;
+                case Surface.ROTATION_180:
+                    return 180;
+                case Surface.ROTATION_270:
+                    return 270;
+                default:
+                    return -1;
+            }
+        } catch (Throwable t) {
+            return -1;
+        }
     }
+
 }
