@@ -800,7 +800,7 @@ FAKE_ACT=io.github.omniland.fake.Fake
 fake_pkg() {
     case $1 in
         spotify) echo com.spotify.music ;;
-        ytmusic) echo com.google.android.apps.youtube.music ;;
+        deezer) echo deezer.android.app ;;
         whatsapp) echo com.whatsapp ;;
         telegram) echo org.telegram.messenger ;;
         samsungclock) echo com.sec.android.app.clockpackage ;;
@@ -816,6 +816,24 @@ fake() {
 fake_log() { since "$1" | grep -E "OmniFake|OmniProbe" || true; }
 
 skip() { record SKIP "$@"; }
+
+# art_wait <seconds> <label>: the stand-in player's album art (an orange-to-purple
+# gradient) is drawn on the island. The music pill is about as wide as the idle one,
+# so its size alone can't tell. Sets ART_PX to the art-coloured pixels found.
+art_wait() {
+    local end=$(($(date +%s) + $1))
+    ART_PX=0
+    while :; do
+        island_read "$2"
+        if island_visible; then
+            a exec-out screencap -p > "$TMPD/art.png" 2>/dev/null || true
+            ART_PX=$(python3 -I "$HERE/art-check.py" "$TMPD/art.png" "$ISL_L" "$ISL_T" "$ISL_R" "$ISL_B" 2>/dev/null || true)
+            [ "${ART_PX:-0}" -ge 40 ] 2>/dev/null && return 0
+        fi
+        [ "$(date +%s)" -ge "$end" ] && return 1
+        sleep 0.5
+    done
+}
 slug() { echo "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | tr -s '-' | sed 's/-$//'; }
 
 # island_back <id> <name> [mode]: the island returns to its empty idle size ("compact"
@@ -870,7 +888,7 @@ FAKE_DIR=${FAKE_APPS:-${3:-}}
 if [ -z "$FAKE_DIR" ] || [ ! -d "$FAKE_DIR" ]; then
     info "no stand-in apps given (FAKE_APPS); checks 9a-9k skipped"
 else
-    for f in spotify ytmusic whatsapp telegram samsungclock samsungphone probe; do
+    for f in spotify deezer whatsapp telegram samsungclock samsungphone probe; do
         apk=$(find "$FAKE_DIR" -name "app-$f-debug.apk" | head -n1)
         p=$(fake_pkg "$f")
         if [ -n "$apk" ] && a install -r -g "$apk" > "$OUT/logs/install-$f.txt" 2>&1; then
@@ -889,7 +907,9 @@ music_check() { # music_check <flavor> <id-show> <id-expand> <id-tap> <id-stop> 
     settle
     m=$(mark)
     fake "$f" music "$7"
-    if island_shows "$2" "$6" changed 12; then
+    if art_wait 12 "$6"; then
+        shot "$(slug "$6")"
+        pass "$2" "$6 shows in the island" "album art on the island ($ART_PX px), $(island_desc)"
         # Long press opens the player: art, title, controls.
         sh_ input swipe "$ISL_CX" "$ISL_CY" "$ISL_CX" "$ISL_CY" 1200 >/dev/null 2>&1 || true
         if island_wait bigger "$ISL_W" "$ISL_H" 6 "$6-expanded"; then
@@ -917,6 +937,9 @@ music_check() { # music_check <flavor> <id-show> <id-expand> <id-tap> <id-stop> 
         fi
         key KEYCODE_HOME
         sleep 1
+    else
+        shot "$(slug "$6")-missing"
+        fail "$2" "$6 shows in the island" "no album art on the island within 12 s ($ART_PX px); $(island_desc)"
     fi
     info "$6 stand-in log: $(fake_log "$m" | grep -m1 -oE 'playing .*' || echo none)"
     fake "$f" music_stop
@@ -927,11 +950,11 @@ if [ "${FAKE_OK[spotify]:-0}" = 1 ]; then
 else
     skip 9a "Spotify music shows in the island" "stand-in not installed"
 fi
-# 9e-9h: YouTube Music, album art sent as a HARDWARE bitmap.
-if [ "${FAKE_OK[ytmusic]:-0}" = 1 ]; then
-    music_check ytmusic 9e 9f 9g 9h "YouTube Music" "--es title Morning_Run --es artist Studio_Two --ez hardware_art true"
+# 9e-9h: Deezer, album art sent as a HARDWARE bitmap (the island must copy it to read it).
+if [ "${FAKE_OK[deezer]:-0}" = 1 ]; then
+    music_check deezer 9e 9f 9g 9h "Deezer music (hardware album art)" "--es title Morning_Run --es artist Studio_Two --ez hardware_art true"
 else
-    skip 9e "YouTube Music shows in the island" "stand-in not installed (the image may ship the real app)"
+    skip 9e "Deezer music (hardware album art) shows in the island" "stand-in not installed"
 fi
 
 # 9i-9j: WhatsApp group message.
