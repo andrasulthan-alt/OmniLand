@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.IBinder;
 import android.util.Log;
@@ -19,6 +20,7 @@ import com.android.volley.Request;
 import com.android.volley.RequestQueue;
 import com.android.volley.toolbox.JsonObjectRequest;
 import com.android.volley.toolbox.Volley;
+import com.theglitchh.NothingLand.core.UpdateCore;
 
 import org.json.JSONObject;
 
@@ -42,22 +44,27 @@ public class UpdaterService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        String url = "https://api.github.com/repos/" + BuildConfig.UPDATE_REPO + "/releases/latest";
+        String url = UpdateCore.apiUrl(BuildConfig.UPDATE_REPO);
         RequestQueue queue = Volley.newRequestQueue(this);
         JsonObjectRequest request = new JsonObjectRequest(Request.Method.GET, url, (JSONObject) null, release -> {
             try {
-                // Release tags are plain versionCode numbers ("4", "5", ...).
-                int latest = Integer.parseInt(release.getString("tag_name").trim());
-                if (latest > BuildConfig.VERSION_CODE) {
-                    String name = release.optString("name", "a new version");
-                    String page = release.optString("html_url",
-                            "https://github.com/" + BuildConfig.UPDATE_REPO + "/releases/latest");
+                SharedPreferences prefs = getSharedPreferences(getPackageName(), MODE_PRIVATE);
+                // The core reads the tag ("14" is a versionCode, "v0.8.5" a version name)
+                // and says whether this version was already announced.
+                UpdateCore.Result result = UpdateCore.check(release, BuildConfig.VERSION_CODE,
+                        BuildConfig.VERSION_NAME, BuildConfig.UPDATE_REPO, prefs.getString(LAST_NOTIFIED, null));
+                if (result == null) result = legacyCheck(release);
+                if (result.newer) {
                     Intent intent = new Intent(getPackageName() + ".UPDATE_AVAIL");
                     intent.setPackage(getPackageName());
-                    intent.putExtra("version", name);
-                    intent.putExtra("url", page);
+                    intent.putExtra("version", result.name);
+                    intent.putExtra("url", result.url);
                     com.theglitchh.NothingLand.utils.Broadcasts.send(this, intent);
-                    showUpdateNotification(name, page);
+                }
+                if (result.notify) {
+                    // Once per version: opening the app again used to post it again.
+                    showUpdateNotification(result.name, result.url);
+                    prefs.edit().putString(LAST_NOTIFIED, result.tag).apply();
                 }
             } catch (Exception e) {
                 Log.w("UpdaterService", "Could not read the latest release", e);
@@ -68,6 +75,19 @@ public class UpdaterService extends Service {
             stopSelf();
         });
         queue.add(request);
+    }
+
+    private static final String LAST_NOTIFIED = "update_last_notified";
+
+    /** Without the core: plain versionCode tags only, as before. */
+    private static UpdateCore.Result legacyCheck(JSONObject release) throws Exception {
+        UpdateCore.Result r = new UpdateCore.Result();
+        r.tag = release.getString("tag_name").trim();
+        r.newer = Integer.parseInt(r.tag) > BuildConfig.VERSION_CODE;
+        r.notify = r.newer;
+        r.name = release.optString("name", "a new version");
+        r.url = release.optString("html_url", "https://github.com/" + BuildConfig.UPDATE_REPO + "/releases/latest");
+        return r;
     }
 
     private void showUpdateNotification(String versionName, String page) {

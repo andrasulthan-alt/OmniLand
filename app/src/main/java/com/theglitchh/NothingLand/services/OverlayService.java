@@ -33,6 +33,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -59,8 +60,13 @@ import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.constraintlayout.widget.ConstraintSet;
 import androidx.core.content.ContextCompat;
 
+import com.theglitchh.NothingLand.core.ColorCore;
+import com.theglitchh.NothingLand.core.GestureCore;
+import com.theglitchh.NothingLand.core.LayoutCore;
+import com.theglitchh.NothingLand.core.QueueCore;
 import com.theglitchh.NothingLand.plugins.BasePlugin;
 import com.theglitchh.NothingLand.plugins.ExportedPlugins;
+import com.theglitchh.NothingLand.utils.BoundedImage;
 import com.theglitchh.NothingLand.utils.Broadcasts;
 import com.theglitchh.NothingLand.utils.CallBack;
 import com.theglitchh.NothingLand.utils.CutoutPosition;
@@ -69,13 +75,11 @@ import com.theglitchh.NothingLand.plugins.Cards.CardsPlugin;
 import com.theglitchh.NothingLand.R;
 import com.google.android.material.color.DynamicColors;
 import android.graphics.RenderEffect;
-import java.time.Instant;
+import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.concurrent.atomic.AtomicLong;
 import android.graphics.BlurMaskFilter;
 import android.os.Build;
 
@@ -88,48 +92,32 @@ public class OverlayService extends AccessibilityService {
         // boolean setblurback;
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent.getAction().equals(Intent.ACTION_SCREEN_ON) && !isKeyguardLocked()) {
-                // Woke up before the lock kicked in: no USER_PRESENT comes, so show it here.
-                screenLocked = false;
-                if (mView != null && !sharedPreferences.getBoolean("enable_on_lockscreen", false)) {
-                    mView.setVisibility(View.VISIBLE);
-                    updateBubble();
-                }
-            } else if (intent.getAction().equals(Intent.ACTION_SCREEN_ON)) {
-                // Still locked: wait for USER_PRESENT.
-            } else if (intent.getAction().equals(Intent.ACTION_USER_PRESENT)) {
-                screenLocked = false;
-                if (sharedPreferences.getBoolean("enable_on_lockscreen", false)) return;
-                if (mView != null) {
-                    mView.setVisibility(View.VISIBLE);
-                    updateBubble();
-                }
-            } else if (intent.getAction().equals(Intent.ACTION_SCREEN_OFF)) {
-                screenLocked = true;
-                if (sharedPreferences.getBoolean("enable_on_lockscreen", false)) return;
-                if (mView != null) mView.setVisibility(View.INVISIBLE);
-                hideBubble();
-            } else if (intent.getAction().equals(getPackageName() + ".OVERLAY_LAYOUT_CHANGE")) {
-                Bundle settings = Objects.requireNonNull(intent.getExtras()).getBundle("settings");
-                assert settings != null;
+            String action = intent.getAction();
+            if (action == null) return;
+            if (action.equals(Intent.ACTION_SCREEN_ON)) {
+                onLockEvent(LayoutCore.SCREEN_ON, true, false);
+            } else if (action.equals(Intent.ACTION_USER_PRESENT)) {
+                onLockEvent(LayoutCore.USER_PRESENT, true, false);
+            } else if (action.equals(Intent.ACTION_SCREEN_OFF)) {
+                onLockEvent(LayoutCore.SCREEN_OFF, false, false);
+            } else if (action.equals(getPackageName() + ".OVERLAY_LAYOUT_CHANGE")) {
+                Bundle settings = intent.getExtras() != null ? intent.getExtras().getBundle("settings") : null;
+                if (settings == null) return;
                 for (String s : settings.keySet()) {
                     if (settings.get(s) instanceof Float) {
                         sharedPreferences.putFloat(s, settings.getFloat(s));
                     }
                 }
-                if (mView != null && mWindowManager != null) {
+                if (mView != null && mWindowManager != null
+                        && mView.getLayoutParams() instanceof WindowManager.LayoutParams) {
                     WindowManager.LayoutParams mParams = (WindowManager.LayoutParams) mView.getLayoutParams();
 
-                    minWidth = Math.max(dpToInt(24), dpToInt((int) sharedPreferences.getFloat("overlay_w", 83)));
-                    minHeight = Math.max(dpToInt(16), dpToInt((int) sharedPreferences.getFloat("overlay_h", 40)));
-                    gap = dpToInt((int) sharedPreferences.getFloat("overlay_gap", 50));
+                    applyMetrics();
                     // Width applies right away: as the idle size, and as the minimum
                     // width while something (music, timer, ...) is showing.
                     mView.setMinimumWidth(minWidth);
                     last_min_size = minWidth;
                     if (binded_plugin == null) mParams.width = minWidth;
-                    y = (int) (sharedPreferences.getFloat("overlay_y", defaultYPercent) * 0.01 * metrics.heightPixels);
-                    x = (int) (sharedPreferences.getFloat("overlay_x", defaultXPercent) * 0.01 * metrics.widthPixels);
                     mParams.y = y;
                     mParams.x = x;
                     mParams.height = minHeight;
@@ -138,7 +126,7 @@ public class OverlayService extends AccessibilityService {
                     }
                     mWindowManager.updateViewLayout(mView, mParams);
                 }
-            } else if (Objects.equals(intent.getAction(), getPackageName() + ".COLOR_CHANGED")) {
+            } else if (action.equals(getPackageName() + ".COLOR_CHANGED")) {
                 String uriString = intent.getStringExtra("background_image_uri");
                 if (intent.hasExtra("Allaccent_color")) {
                     sharedPreferences.putInt("Allaccent_color", intent.getIntExtra("Allaccent_color", Color.RED));
@@ -147,7 +135,7 @@ public class OverlayService extends AccessibilityService {
                     // Keep the settings bundle in step, otherwise the colour reverts on the next rebuild.
                     sharedPreferences.putInt("color", intent.getIntExtra("color", color));
                     // With Material You on, the island keeps its wallpaper colour.
-                    if (!sharedPreferences.getBoolean("wallpaper_color", false)) {
+                    if (ColorCore.userColorApplies(sharedPreferences.getBoolean("wallpaper_color", false))) {
                         color = intent.getIntExtra("color", color);
                     }
                 }
@@ -162,12 +150,9 @@ public class OverlayService extends AccessibilityService {
                 }
                 sharedPreferences.remove("background_image_uri");
                 imageBackground = false;
-                textColor = isColorDark(color) ? getColor(R.color.white) : getColor(R.color.black);
-                if (mView != null) {
-                    mView.findViewById(R.id.main).setBackgroundTintList(ColorStateList.valueOf(color));
-                    if (binded_plugin != null) binded_plugin.onTextColorChange();
-                }
-                if (colorOverride != null) applyIslandColor();
+                // Island, bubble and the plugin's text all follow the new colour
+                // (the bubble used to keep the old one).
+                applyIslandColor();
             } else {
                 if (intent.getExtras() != null && intent.getExtras().getBundle("settings") != null) {
                     Bundle settings = intent.getExtras().getBundle("settings");
@@ -180,8 +165,10 @@ public class OverlayService extends AccessibilityService {
                     }
                 }
                 // A new wallpaper only matters when the island takes its colour from it.
-                if (Intent.ACTION_WALLPAPER_CHANGED.equals(intent.getAction())
-                        && !sharedPreferences.getBoolean("wallpaper_color", false)) return;
+                if (Intent.ACTION_WALLPAPER_CHANGED.equals(action)
+                        && !ColorCore.wallpaperChangeRebuilds(sharedPreferences.getBoolean("wallpaper_color", false))) {
+                    return;
+                }
                 // SETTINGS_CHANGED, LISTENER_CONNECTED or WALLPAPER_CHANGED: rebuild the island
                 // with the new settings/colours. init() asks NotiService to resend what's live.
                 rebuildOverlay();
@@ -195,13 +182,13 @@ public class OverlayService extends AccessibilityService {
             Log.d("OverlayService", "Hiding the overlay for screenshot");
             isOverlayHiddenByScreenshot = true;
             mView.setVisibility(View.INVISIBLE);
+            hideBubble();
 
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (isOverlayHiddenByScreenshot && mView != null) {
-                    mView.setVisibility(View.VISIBLE);
-                    isOverlayHiddenByScreenshot = false;
-                }
-            }, 2500); // Reappear after 2.5 seconds
+            mHandler.postDelayed(() -> {
+                isOverlayHiddenByScreenshot = false;
+                // Back only if it should be showing now (not locked, not landscape).
+                applyIslandVisibility();
+            }, 1500);
         }
     }
 
@@ -211,6 +198,35 @@ public class OverlayService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent accessibilityEvent) {
         plugins.forEach(x -> x.onEvent(accessibilityEvent));
+        syncLockState(accessibilityEvent);
+    }
+
+    /**
+     * Backup for the screen/unlock broadcasts, which can arrive seconds late on a busy
+     * phone: when another app's window changes, re-check the lock state so the island
+     * shows right after unlocking and never lingers on the lock screen.
+     */
+    private void syncLockState(AccessibilityEvent event) {
+        // Cheap filters first: this runs for every accessibility event. In these cases
+        // the core's answer is always "no change", so skip it and the keyguard query.
+        if (mView == null || event == null
+                || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                || sharedPreferences.getBoolean("enable_on_lockscreen", false)) return;
+        // Our own windows (settings) tell nothing new.
+        CharSequence pkg = event.getPackageName();
+        if (pkg != null && getPackageName().contentEquals(pkg)) return;
+        // While the screen is off the lock may still be pending: leave that to SCREEN_ON.
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        if (pm != null && !pm.isInteractive()) return;
+        onLockEvent(LayoutCore.WINDOW, true, false);
+    }
+
+    /** Screen on/off, unlock or a window change: the core says whether the island is locked now. */
+    private void onLockEvent(String event, boolean interactive, boolean ownPackage) {
+        LayoutCore.Lock lock = LayoutCore.lock(event, screenLocked, isKeyguardLocked(), interactive, ownPackage,
+                sharedPreferences.getBoolean("enable_on_lockscreen", false));
+        screenLocked = lock.screenLocked;
+        if (lock.apply) applyIslandVisibility();
     }
 
     @Override
@@ -221,21 +237,30 @@ public class OverlayService extends AccessibilityService {
 
     private void expandOverlay() {
         haptic(HapticFeedbackConstants.LONG_PRESS);
-        if (binded_plugin == null && runGesture("gesture_long_press")) return;
-        if (binded_plugin != null) {
-            if (sharedPreferences.getBoolean("invert_click", false)) {
-                binded_plugin.onClick();
-            } else
-                binded_plugin.onExpand();
-
-        } else {
-            animateOverlay(minHeight + dpToInt(20), minWidth + dpToInt(20), false, new CallBack(), new CallBack() {
-                @Override
-                public void onFinish() {
-                    animateOverlay(minHeight, minWidth, false, new CallBack(), new CallBack(), false);
-                }
-            }, false);
+        BasePlugin bound = binded_plugin;
+        GestureCore.LongPress lp = GestureCore.longPress(bound != null,
+                sharedPreferences.getBoolean("invert_click", false), gestureSettings());
+        switch (lp.what) {
+            case "click":
+                if (bound != null) bound.onClick();
+                return;
+            case "expand":
+                if (bound != null) bound.onExpand();
+                return;
+            case "gesture":
+                if (lp.key != null && runGesture(lp.key)) return;
+                break;
+            default:
+                break;
         }
+        if (bound != null || layout == null) return;
+        // Nothing set (or it could not run): a little bounce so the press is felt.
+        animateOverlay(layout.bounceHeight, layout.bounceWidth, false, new CallBack(), new CallBack() {
+            @Override
+            public void onFinish() {
+                animateOverlay(minHeight, minWidth, false, new CallBack(), new CallBack(), false);
+            }
+        }, false);
     }
 
 
@@ -249,10 +274,6 @@ public class OverlayService extends AccessibilityService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        //ConstraintLayout constraintLayout = mView.findViewById(R.id.main);
-        ConstraintLayout mainLayout;
-        mainLayout = mView.findViewById(R.id.main);
-
         return START_STICKY;
 
     }
@@ -260,16 +281,27 @@ public class OverlayService extends AccessibilityService {
     public Bundle sharedPreferences = new Bundle();
 
     private WindowManager.LayoutParams getParams(int width, int height, int extFlags) {
-        return new WindowManager.LayoutParams(
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
                 width, height,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 extFlags,
                 PixelFormat.TRANSLUCENT);
+        // Island and bubble sit right in the camera cutout area. Without this some
+        // phones push the window below the cutout, away from the camera.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        return p;
     }
 
-    private float y1, y2, x1, x2;
-    static final int MIN_DISTANCE = 50;
-    private final AtomicLong press_start = new AtomicLong();
+    // Where and when the finger went down (screen coordinates).
+    private float downX, downY;
+    private long downTime;
+    private boolean longPressFired = false;
+    /** Touch slop, long press and double tap timing, read once per island build. */
+    private GestureCore.Thresholds touch;
     public DisplayMetrics metrics = new DisplayMetrics();
 
     @Override
@@ -316,6 +348,8 @@ public class OverlayService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
         screenLocked = isKeyguardLocked();
+        landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        rotation = CutoutPosition.displayRotation(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Rect bounds = mWindowManager.getCurrentWindowMetrics().getBounds();
             metrics.widthPixels = bounds.width();
@@ -324,6 +358,13 @@ public class OverlayService extends AccessibilityService {
             //noinspection deprecation
             mWindowManager.getDefaultDisplay().getMetrics(metrics);
         }
+        // The island is placed (and only shown) in the screen's natural orientation (portrait
+        // on phones, landscape on tablets and some foldable inner screens). When the service
+        // starts while turned sideways (restart during a game or video), use the natural
+        // size, or the island ends up in the wrong place once the screen is turned back.
+        int[] portrait = LayoutCore.portrait(metrics.widthPixels, metrics.heightPixels, rotation);
+        metrics.widthPixels = portrait[0];
+        metrics.heightPixels = portrait[1];
         metrics.density = getResources().getDisplayMetrics().density;
         int resourceId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         if (resourceId > 0) {
@@ -333,8 +374,36 @@ public class OverlayService extends AccessibilityService {
         if (cutoutDefault != null) {
             defaultXPercent = cutoutDefault[0];
             defaultYPercent = cutoutDefault[1];
+        } else if (rotation > 0 || (rotation < 0 && landscape)) {
+            // The camera isn't at the top while turned: measure it once back upright.
+            cutoutPending = true;
         }
-        init();
+        try {
+            init();
+        } catch (Throwable t) {
+            // Never leave the service without an island: drop the picture (the usual
+            // culprit) and build the plain island once more.
+            Log.e("OverlayService", "Could not build the island", t);
+            copyCrashLog(t);
+            clearBackgroundImage(sharedPreferences.getString("background_image_uri", null));
+            rebuildOverlay();
+        }
+    }
+
+    /** True while the camera position could not be measured yet (service started turned). */
+    private boolean cutoutPending = false;
+    /** Configuration says landscape; only used when the display rotation is unknown. */
+    private boolean landscape = false;
+    /** Display rotation from its natural orientation in degrees, or -1 when unknown. */
+    private int rotation = -1;
+
+    /** Re-reads the camera position for the default island position. False when none was found. */
+    private boolean recomputeCutoutDefault() {
+        float[] d = CutoutPosition.compute(this, sharedPreferences.getFloat("overlay_h", 40));
+        if (d == null) return false;
+        defaultXPercent = d[0];
+        defaultYPercent = d[1];
+        return true;
     }
 
     // Default island position (percent of screen) used until the user sets their own.
@@ -425,13 +494,6 @@ public class OverlayService extends AccessibilityService {
 
     public int statusBarHeight = 0;
 
-    private boolean isColorDark(int color) {
-        // Source : https://stackoverflow.com/a/24261119
-        double darkness = 1 - (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255;
-        // It's a dark color
-        return !(darkness < 0.5); // It's a light color
-    }
-
     public int textColor;
 
     @SuppressLint("ClickableViewAccessibility")
@@ -444,21 +506,11 @@ public class OverlayService extends AccessibilityService {
         flags |= WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
 
 
-        if (minWidth == 0) {
-            minWidth = Math.max(dpToInt(24), dpToInt((int) sharedPreferences.getFloat("overlay_w", 83)));
-        }
-        if (minHeight == 0) {
-            minHeight = Math.max(dpToInt(16), dpToInt((int) sharedPreferences.getFloat("overlay_h", 40)));
-        }
-        if (gap == 0) {
-            gap = dpToInt((int) sharedPreferences.getFloat("overlay_gap", 50));
-        }
-        color = sharedPreferences.getInt("color", getColor(R.color.black));
-        if (sharedPreferences.getBoolean("wallpaper_color", false)) {
-            Integer fromWallpaper = wallpaperIslandColor();
-            if (fromWallpaper != null) color = fromWallpaper;
-        }
-        textColor = isColorDark(color) ? getColor(R.color.white) : getColor(R.color.black);
+        applyMetrics();
+        boolean followWallpaper = sharedPreferences.getBoolean("wallpaper_color", false);
+        color = ColorCore.baseColor(sharedPreferences.getInt("color", getColor(R.color.black)), followWallpaper,
+                followWallpaper ? wallpaperIslandColor() : null);
+        textColor = ColorCore.textColor(color);
         last_min_size = minWidth;
         WindowManager.LayoutParams mParams = getParams(minWidth, minHeight, flags);
         LayoutInflater layoutInflater = (LayoutInflater) this.getSystemService(Context.LAYOUT_INFLATER_SERVICE);
@@ -473,17 +525,14 @@ public class OverlayService extends AccessibilityService {
                 ? DynamicColors.wrapContextIfAvailable(getBaseContext(), com.google.android.material.R.style.ThemeOverlay_Material3_DynamicColors_Dark)
                 : getBaseContext();
         mParams.gravity = Gravity.TOP | Gravity.CENTER;
-        if (y == 0) {
-            y = (int) (sharedPreferences.getFloat("overlay_y", defaultYPercent) * 0.01f * metrics.heightPixels);
-        }
         mParams.y = y;
-        if (x == 0) {
-            x = (int) (sharedPreferences.getFloat("overlay_x", defaultXPercent) * 0.01f * metrics.widthPixels);
-        }
         mView.setBackgroundTintList(ColorStateList.valueOf(color));
 
         mParams.x = x;
-        Runnable mLongPressed = this::expandOverlay;
+        Runnable mLongPressed = () -> {
+            longPressFired = true;
+            expandOverlay();
+        };
         try {
 
             if (mView.getWindowToken() == null) {
@@ -499,92 +548,42 @@ public class OverlayService extends AccessibilityService {
         String backgroundUri = sharedPreferences.getString("background_image_uri", null);
         if (backgroundUri != null) applyBackgroundImage(backgroundUri);
 
+        // Swipes are 18 dp or longer, whatever the screen density.
+        touch = GestureCore.thresholds(ViewConfiguration.get(this).getScaledTouchSlop(),
+                ViewConfiguration.getLongPressTimeout(), 18f * getResources().getDisplayMetrics().density);
         mView.setOnTouchListener((view, event) -> {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_POINTER_DOWN) {
-                if (event.getPointerCount() == 3) {
-                   // hideOverlayOnScreenshot();
-
-                }
-            }
-
-            if (action == MotionEvent.ACTION_MOVE
-                    && Math.hypot(event.getX() - x1, event.getY() - y1) > ViewConfiguration.get(this).getScaledTouchSlop()) {
-                // A swipe, not a long press.
-                mHandler.removeCallbacks(mLongPressed);
-            }
-            if (action == MotionEvent.ACTION_CANCEL) {
-                mHandler.removeCallbacks(mLongPressed);
-            }
-            if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                mHandler.postDelayed(mLongPressed, ViewConfiguration.getLongPressTimeout());
-                press_start.set(Instant.now().toEpochMilli());
-                y1 = event.getY();
-                x1 = event.getX();
-            }
-
-            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
-                shrinkOverlay();
-            }
-            if ((event.getAction() == MotionEvent.ACTION_UP)) {
-                mHandler.removeCallbacks(mLongPressed);
-                y2 = event.getY();
-                x2 = event.getX();
-                float deltaY = y2 - y1;
-                float deltaX = x2 - x1;
-
-                if (binded_plugin == null) {
-                    // Idle island: gestures run the user's quick actions.
-                    if (Math.abs(deltaX) > MIN_DISTANCE && Math.abs(deltaX) > Math.abs(deltaY)) {
-                        runGesture(deltaX < 0 ? "gesture_swipe_left" : "gesture_swipe_right");
-                    } else if (-deltaY > MIN_DISTANCE) {
-                        runGesture("gesture_swipe_up");
-                    } else if (deltaY > MIN_DISTANCE) {
-                        runGesture("gesture_swipe_down");
-                    } else if (press_start.get() + ViewConfiguration.getLongPressTimeout() > Instant.now().toEpochMilli()) {
-                        onIdleTap();
+            // Screen coordinates: the window itself moves and grows while the island
+            // expands under the finger, which made view coordinates look like a swipe.
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    mHandler.removeCallbacks(mLongPressed);
+                    longPressFired = false;
+                    mHandler.postDelayed(mLongPressed, touch.longPressMs);
+                    downTime = SystemClock.uptimeMillis();
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    // Only a distance check per move (no core call): moved past the slop
+                    // means a swipe, not a long press.
+                    if (Math.hypot(event.getRawX() - downX, event.getRawY() - downY) > touch.touchSlop) {
+                        mHandler.removeCallbacks(mLongPressed);
                     }
-                    return false;
-                }
-                if (Math.abs(deltaX) > MIN_DISTANCE) {
-                    if (binded_plugin != null) {
-                        if (deltaX < 0) {
-                            binded_plugin.onLeftSwipe();
-                        } else {
-                            binded_plugin.onRightSwipe();
-                        }
-                    }
-                }
-                if (-deltaY > MIN_DISTANCE) {
-                    if (binded_plugin != null) {
-                        binded_plugin.onSwipeUp();
-                    }
-                } else if (deltaY > MIN_DISTANCE) {
-                    if (binded_plugin != null) {
-                        binded_plugin.onSwipeDown();
-                    }
-                }
-                if (Math.abs(deltaX) < MIN_DISTANCE && Math.abs(deltaY) < MIN_DISTANCE) {
-                    if (press_start.get() + ViewConfiguration.getLongPressTimeout() > Instant.now().toEpochMilli()) {
-                        if (binded_plugin != null) {
-                            haptic(HapticFeedbackConstants.VIRTUAL_KEY);
-                            if (sharedPreferences.getBoolean("invert_click", false)) {
-                                binded_plugin.onExpand();
-
-                            } else {
-                                binded_plugin.onClick(); // Normal click action
-                            }
-                        }
-                    }
-                }
-
-
-                if (-deltaY > MIN_DISTANCE) {
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    mHandler.removeCallbacks(mLongPressed);
+                    longPressFired = false;
+                    break;
+                case MotionEvent.ACTION_OUTSIDE:
                     shrinkOverlay();
-                    return false;
-                }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    mHandler.removeCallbacks(mLongPressed);
+                    onTouchUp(event.getRawX(), event.getRawY());
+                    break;
+                default:
+                    break;
             }
-
             return false;
         });
         plugins.forEach(x -> {
@@ -599,7 +598,9 @@ public class OverlayService extends AccessibilityService {
         });
         binded_plugin = null;
         bindPlugin();
-        if (hiddenForLockScreen()) {
+        // A rebuild (settings, wallpaper, notification access reconnecting) can happen
+        // while locked or sideways: keep it hidden then.
+        if (!shouldShow()) {
             mView.setVisibility(View.INVISIBLE);
             hideBubble();
         }
@@ -610,41 +611,92 @@ public class OverlayService extends AccessibilityService {
         }
     }
 
-    /** Uses the user's picture as the island background. False when it can't be loaded. */
+    /** Longest side the island background is loaded at (saved copies are 1080 or less). */
+    private static final int MAX_BACKGROUND_SIDE = 1440;
+
+    /**
+     * Uses the user's picture as the island background. False when it can't be loaded:
+     * then the setting is cleared, so a broken or huge picture can't fail on every start.
+     */
     private boolean applyBackgroundImage(String uriString) {
         View mainView = mView != null ? mView.findViewById(R.id.main) : null;
         if (mainView == null) return false;
         try {
-            Uri imageUri = Uri.parse(uriString);
-            Drawable background = Drawable.createFromStream(
-                    getContentResolver().openInputStream(imageUri), uriString);
-            if (background == null) return false;
-            mainView.setBackgroundTintList(null);
-            mainView.setBackground(background);
-            applyBlurToMainView();
-            imageBackground = true;
-            return true;
-        } catch (Exception e) {
-            Log.e("IMAGE_CHANGED", "Failed to load image URI", e);
-            return false;
+            Bitmap bmp = BoundedImage.decode(getContentResolver(), Uri.parse(uriString), MAX_BACKGROUND_SIDE);
+            if (bmp != null) {
+                mainView.setBackgroundTintList(null);
+                mainView.setBackground(new BitmapDrawable(getResources(), bmp));
+                applyBlurToMainView();
+                imageBackground = true;
+                return true;
+            }
+        } catch (Throwable t) {
+            // Out of memory included.
+            Log.e("IMAGE_CHANGED", "Failed to load image URI", t);
+        }
+        // Back to the plain colour (also replacing an earlier picture).
+        clearBackgroundImage(uriString);
+        try {
+            mainView.setBackgroundResource(R.drawable.rounded_corner);
+            mainView.setBackgroundTintList(ColorStateList.valueOf(currentIslandColor()));
+        } catch (Throwable ignored) {
+        }
+        imageBackground = false;
+        return false;
+    }
+
+    /** Forgets a background picture that can't be shown (and deletes our copy of it). */
+    @SuppressWarnings("deprecation")
+    private void clearBackgroundImage(String uriString) {
+        sharedPreferences.remove("background_image_uri");
+        try {
+            // This service runs in its own process: re-read the file first, so the
+            // write can't undo settings changed in the app since the island started.
+            SharedPreferences prefs = getSharedPreferences(getPackageName(), MODE_MULTI_PROCESS);
+            if (uriString == null || uriString.equals(prefs.getString("background_image_uri", null))) {
+                prefs.edit().remove("background_image_uri").apply();
+            }
+            Uri uri = uriString != null ? Uri.parse(uriString) : null;
+            if (uri != null && "file".equals(uri.getScheme()) && uri.getPath() != null) {
+                java.io.File f = new java.io.File(uri.getPath());
+                if (f.getName().startsWith("island_bg_") && getFilesDir().equals(f.getParentFile())) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 
     ArrayList<String> queued = new ArrayList<>();
     private BasePlugin binded_plugin;
+    /** Plugin IDs in priority order (ExportedPlugins order). */
+    private final ArrayList<String> pluginIds = new ArrayList<>();
+
+    private List<String> pluginOrder() {
+        if (pluginIds.isEmpty()) for (BasePlugin p : plugins) pluginIds.add(p.getID());
+        return pluginIds;
+    }
+
+    private String boundId() {
+        return binded_plugin != null ? binded_plugin.getID() : null;
+    }
+
+    private BasePlugin findPlugin(String id) {
+        if (id == null) return null;
+        for (BasePlugin p : plugins) if (id.equals(p.getID())) return p;
+        return null;
+    }
+
     public void enqueue(BasePlugin plugin) {
-        if (!queued.contains(plugin.getID())) {
-            if (binded_plugin != null && plugins.indexOf(plugin) < plugins.indexOf(binded_plugin)) {
-                queued.add(0, plugin.getID());
-            } else queued.add(plugin.getID());
-        }
+        QueueCore.enqueue(queued, plugin.getID(), boundId(), pluginOrder());
         bindPlugin();
     }
 
     public void dequeue(BasePlugin plugin) {
-        if (!queued.contains(plugin.getID())) return;
-        else queued.remove(plugin.getID());
-        if (binded_plugin != null && binded_plugin.getID().equals(plugin.getID())) {
+        QueueCore.Dequeued d = QueueCore.dequeue(queued, plugin.getID(), boundId());
+        if (!d.changed) return;
+        if (d.unbind && binded_plugin != null) {
             // Let it clean up (album colour, expanded state) before the next one shows.
             BasePlugin bound = binded_plugin;
             binded_plugin = null;
@@ -658,122 +710,105 @@ public class OverlayService extends AccessibilityService {
         refreshBubble();
     }
 
+    /** What happens after the finger lifts: the core decides, Java runs it. */
+    private void onTouchUp(float upX, float upY) {
+        boolean fired = longPressFired;
+        longPressFired = false;
+        BasePlugin bound = binded_plugin;
+        GestureCore.Touch t = GestureCore.classify(downX, downY, upX, upY, SystemClock.uptimeMillis() - downTime,
+                touch.longPressMs, fired, bound != null, sharedPreferences.getBoolean("invert_click", false),
+                touch.minDistance);
+        if (bound == null) {
+            // Idle island: gestures run the user's quick actions.
+            if (t.run != null) runGesture(t.run);
+            else if (t.idleTap) onIdleTap();
+            return;
+        }
+        if (t.haptic) haptic(HapticFeedbackConstants.VIRTUAL_KEY);
+        for (String call : t.plugin) {
+            if ("collapse".equals(call)) {
+                shrinkOverlay();
+                continue;
+            }
+            // A callback may have unbound the plugin (e.g. a dismissed notification).
+            BasePlugin p = binded_plugin;
+            if (p == null) break;
+            switch (call) {
+                case "left_swipe":
+                    p.onLeftSwipe();
+                    break;
+                case "right_swipe":
+                    p.onRightSwipe();
+                    break;
+                case "swipe_up":
+                    p.onSwipeUp();
+                    break;
+                case "swipe_down":
+                    p.onSwipeDown();
+                    break;
+                case "click":
+                    p.onClick();
+                    break;
+                case "expand":
+                    p.onExpand();
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
     private int last_min_size = 200;
 
     public void animateOverlay(int h, int w, boolean expanded, CallBack callBackStart, CallBack callBackEnd, boolean expandedPrev) {
-        int init_w = w;
-        if (!expanded && w == ViewGroup.LayoutParams.WRAP_CONTENT) {
-            w = last_min_size;
-            if (w < minWidth) w = minWidth;
-        }
-        WindowManager.LayoutParams params = (WindowManager.LayoutParams) mView.getLayoutParams();
-        if (expanded) {
-            if (!expandedPrev) last_min_size = mView.getMeasuredWidth();
-        }
-        if (sharedPreferences.getBoolean("smooth_animation", true)) {
-            animateOverlaySmooth(h, w, init_w, expanded, callBackStart, callBackEnd, null);
-            return;
-        }
-        ValueAnimator height_anim = ValueAnimator.ofInt(params.height, h);
-        height_anim.setDuration(800);
-        height_anim.addUpdateListener(valueAnimator -> {
-            params.height = (int) valueAnimator.getAnimatedValue();
-            mWindowManager.updateViewLayout(mView, params);
-        });
-        ValueAnimator width_anim = ValueAnimator.ofInt(mView.getMeasuredWidth(), w);
-        width_anim.setDuration(800);
-        width_anim.addUpdateListener(v2 -> {
-            params.width = Math.abs((int) v2.getAnimatedValue());
-            mWindowManager.updateViewLayout(mView, params);
-        });
-        width_anim.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationStart(Animator animation) {
-                super.onAnimationStart(animation);
-                callBackStart.onFinish();
-                if (expanded && params.x != 0) {
-                    ValueAnimator v = ValueAnimator.ofInt(params.x, 0).setDuration(500);
-                    v.addUpdateListener(valueAnimator -> {
-                        params.x = (int) valueAnimator.getAnimatedValue();
-                    });
-                    v.start();
-                }
-                if (!expanded && x != params.x) {
-                    ValueAnimator v = ValueAnimator.ofInt(params.x, x).setDuration(500);
-                    v.addUpdateListener(valueAnimator -> {
-                        params.x = (int) valueAnimator.getAnimatedValue();
-                    });
-                    v.start();
-                }
-
-            }
-
-            @SuppressLint("UseCompatLoadingForDrawables")
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                super.onAnimationEnd(animation);
-                callBackEnd.onFinish();
-                if (init_w == ViewGroup.LayoutParams.WRAP_CONTENT) {
-                    params.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-                }
-                mWindowManager.updateViewLayout(mView, params);
-            }
-        });
-        if (w != 0) {
-            width_anim.setInterpolator(new OvershootInterpolator(1f));
-            height_anim.setInterpolator(new OvershootInterpolator(1f));
-        }
-
-        width_anim.start();
-        height_anim.start();
+        animateOverlay(h, w, expanded, callBackStart, callBackEnd, null, expandedPrev);
     }
 
     public void animateOverlay(int h, int w, boolean expanded, CallBack callBackStart, CallBack callBackEnd, CallBack onChange, boolean expandedPrev) {
-        int init_w = w;
-        if (!expanded && w == ViewGroup.LayoutParams.WRAP_CONTENT) {
-            w = last_min_size;
-            if (w < minWidth) w = minWidth;
-        }
-
-        WindowManager.LayoutParams params = (WindowManager.LayoutParams) mView.getLayoutParams();
-        if (expanded) {
-            if (!expandedPrev) last_min_size = mView.getMeasuredWidth();
-        }
-        if (sharedPreferences.getBoolean("smooth_animation", true)) {
-            animateOverlaySmooth(h, w, init_w, expanded, callBackStart, callBackEnd, onChange);
+        if (mView == null) return;
+        // Only one island animation at a time. Two running together (a quick expand then
+        // collapse, or a resize while still opening) fought over the window every frame and
+        // the one that ended last left the island at the wrong size.
+        supersedeIslandAnimation();
+        final View view = mView;
+        WindowManager.LayoutParams params = (WindowManager.LayoutParams) view.getLayoutParams();
+        if (params == null) return;
+        boolean smooth = sharedPreferences.getBoolean("smooth_animation", true);
+        // Target size, position and timing come from the core once per animation.
+        LayoutCore.Anim target = LayoutCore.animate(h, w, expanded, expandedPrev, last_min_size, minWidth,
+                view.getMeasuredWidth(), x, smooth);
+        last_min_size = target.lastMinSize;
+        if (smooth) {
+            animateOverlaySmooth(target, callBackStart, callBackEnd, onChange);
             return;
         }
-        ValueAnimator height_anim = ValueAnimator.ofInt(params.height, h);
-        height_anim.setDuration(800);
+        ValueAnimator height_anim = ValueAnimator.ofInt(params.height, target.height);
+        height_anim.setDuration(target.durationMs);
         height_anim.addUpdateListener(valueAnimator -> {
             params.height = (int) valueAnimator.getAnimatedValue();
-            mWindowManager.updateViewLayout(mView, params);
+            if (view == mView && view.getParent() != null) mWindowManager.updateViewLayout(view, params);
         });
 
-        ValueAnimator width_anim = ValueAnimator.ofInt(mView.getMeasuredWidth(), w);
-        width_anim.setDuration(800);
+        ValueAnimator width_anim = ValueAnimator.ofInt(view.getMeasuredWidth(), target.width);
+        width_anim.setDuration(target.durationMs);
         width_anim.addUpdateListener(v2 -> {
-            onChange.onChange(v2.getAnimatedFraction());
+            if (view != mView) return; // the island was rebuilt meanwhile
+            if (onChange != null) onChange.onChange(v2.getAnimatedFraction());
             params.width = Math.abs((int) v2.getAnimatedValue());
-            mWindowManager.updateViewLayout(mView, params);
+            if (view.getParent() != null) mWindowManager.updateViewLayout(view, params);
         });
         width_anim.addListener(new AnimatorListenerAdapter() {
             @Override
             public void onAnimationStart(Animator animation) {
                 super.onAnimationStart(animation);
                 callBackStart.onFinish();
-                if (expanded && params.x != 0) {
-                    ValueAnimator v = ValueAnimator.ofInt(params.x, 0).setDuration(500);
+                // Open: move to the centre. Closed: back to the island's own position.
+                if (params.x != target.x) {
+                    ValueAnimator v = ValueAnimator.ofInt(params.x, target.x).setDuration(target.xDurationMs);
                     v.addUpdateListener(valueAnimator -> {
                         params.x = (int) valueAnimator.getAnimatedValue();
                     });
-                    v.start();
-                }
-                if (!expanded && x != params.x) {
-                    ValueAnimator v = ValueAnimator.ofInt(params.x, x).setDuration(500);
-                    v.addUpdateListener(valueAnimator -> {
-                        params.x = (int) valueAnimator.getAnimatedValue();
-                    });
+                    extraAnimators.add(v);
                     v.start();
                 }
             }
@@ -782,19 +817,30 @@ public class OverlayService extends AccessibilityService {
             @Override
             public void onAnimationEnd(Animator animation) {
                 super.onAnimationEnd(animation);
+                if (islandAnimator == animation) {
+                    islandAnimator = null;
+                    islandAnimatorEnd = null;
+                    islandAnimatorView = null;
+                    extraAnimators.clear();
+                }
+                if (view != mView) return; // the island was rebuilt meanwhile
                 callBackEnd.onFinish();
 
-                if (init_w == ViewGroup.LayoutParams.WRAP_CONTENT) {
+                if (target.wrapAfter) {
                     params.width = ViewGroup.LayoutParams.WRAP_CONTENT;
                 }
-                mWindowManager.updateViewLayout(mView, params);
+                if (view.getParent() != null) mWindowManager.updateViewLayout(view, params);
             }
         });
-        if (w != 0) {
-            width_anim.setInterpolator(new OvershootInterpolator(1f));
-            height_anim.setInterpolator(new OvershootInterpolator(1f));
+        if (target.overshoot > 0) {
+            width_anim.setInterpolator(new OvershootInterpolator(target.overshoot));
+            height_anim.setInterpolator(new OvershootInterpolator(target.overshoot));
         }
 
+        islandAnimator = width_anim;
+        islandAnimatorEnd = callBackEnd;
+        islandAnimatorView = view;
+        extraAnimators.add(height_anim);
         width_anim.start();
         height_anim.start();
     }
@@ -819,51 +865,45 @@ public class OverlayService extends AccessibilityService {
     }
 
     private void bindPlugin() {
-
-        ConstraintLayout mainLayout;
-        mainLayout = mView.findViewById(R.id.main);
-        if (queued.size() <= 0) {
+        if (mView == null) return;
+        QueueCore.Bind d = QueueCore.bind(queued, boundId(), pluginOrder());
+        if (QueueCore.KEEP.equals(d.action)) return;
+        if (QueueCore.CLOSE.equals(d.action)) {
             if (binded_plugin != null) {
-                binded_plugin.onUnbind();
+                BasePlugin bound = binded_plugin;
                 binded_plugin = null;
+                bound.onUnbind();
+                // Its open/close animation must not finish (and resize the island) after it left.
+                stopIslandAnimation();
             }
             closeOverlay();
             hideBubble();
-            return;
-        }//pplyBlurToMainView();
-        if (binded_plugin != null && Objects.equals(queued.get(0), binded_plugin.getID())) {
+            updateIdleTouch();
             return;
         }
-        if (binded_plugin != null) binded_plugin.onUnbind();
-        Optional<BasePlugin> optionalBasePlugin = plugins.stream().filter(x -> x.getID().equals(queued.get(0))).findFirst();
-        if (!optionalBasePlugin.isPresent()) return;
-        binded_plugin = optionalBasePlugin.get();
-        View view = binded_plugin.onBind();
+        BasePlugin next = findPlugin(d.id);
+        if (next == null) return;
+        if (binded_plugin != null) {
+            // Cleared first, so the old plugin's clean-up (album colour) doesn't call back into itself.
+            BasePlugin old = binded_plugin;
+            binded_plugin = null;
+            old.onUnbind();
+        }
+        // The previous plugin's (or the idle bounce's) animation would otherwise keep running
+        // and leave the new plugin's pill at the old size (full-height panel, clipped pill).
+        stopIslandAnimation();
+        binded_plugin = next;
+        View view = next.onBind();
+        ConstraintLayout mainLayout = mView.findViewById(R.id.main);
         View replace = mView.findViewById(R.id.binded);
         ViewGroup.LayoutParams params = mView.getLayoutParams();
         if (replace == null) {
             ((ViewGroup) mView).addView(view);
-            ConstraintSet constraintSet = new ConstraintSet();
-            constraintSet.clone(mainLayout);
-            constraintSet.connect(view.getId(), ConstraintSet.TOP, mView.getId(), ConstraintSet.TOP, 0);
-            constraintSet.connect(view.getId(), ConstraintSet.BOTTOM, mView.getId(), ConstraintSet.BOTTOM, 0);
-            constraintSet.applyTo(mainLayout);
-            params.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-            resetToPill(params);
-            View vGap = mView.findViewById(R.id.blank_space);
-            if (vGap != null) {
-                ViewGroup.LayoutParams params1 = vGap.getLayoutParams();
-                vGap.setMinimumWidth(gap);
-                vGap.setLayoutParams(params1);
-            }
-            mWindowManager.updateViewLayout(mView, params);
-            if (binded_plugin != null) binded_plugin.onBindComplete();
-            refreshBubble();
-            return;
+        } else {
+            ViewGroup parent = (ViewGroup) replace.getParent();
+            parent.removeView(replace);
+            parent.addView(view);
         }
-        ViewGroup parent = (ViewGroup) replace.getParent();
-        parent.removeView(replace);
-        parent.addView(view);
         ConstraintSet constraintSet = new ConstraintSet();
         constraintSet.clone(mainLayout);
         constraintSet.connect(view.getId(), ConstraintSet.TOP, mView.getId(), ConstraintSet.TOP, 0);
@@ -878,9 +918,31 @@ public class OverlayService extends AccessibilityService {
             vGap.setLayoutParams(params1);
         }
         mWindowManager.updateViewLayout(mView, params);
+        updateIdleTouch();
         if (binded_plugin != null) binded_plugin.onBindComplete();
         refreshBubble();
     }
+
+    /**
+     * With no gesture set for the idle island, it lets touches through to whatever is
+     * underneath (the status bar, so the shade can be pulled down there).
+     */
+    private void updateIdleTouch() {
+        if (mView == null || mWindowManager == null) return;
+        if (!(mView.getLayoutParams() instanceof WindowManager.LayoutParams)) return;
+        WindowManager.LayoutParams p = (WindowManager.LayoutParams) mView.getLayoutParams();
+        boolean passThrough = GestureCore.passThrough(binded_plugin != null, gestureSettings());
+        int flags = passThrough ? (p.flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                : (p.flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        if (flags == p.flags) return;
+        p.flags = flags;
+        try {
+            if (mView.getParent() != null) mWindowManager.updateViewLayout(mView, p);
+        } catch (Throwable t) {
+            Log.w("OverlayService", "Could not update island touch", t);
+        }
+    }
+
     /**
      * A newly bound plugin starts as the small pill. Without this, switching while
      * the old plugin was expanded (music, a card) left a full-height panel behind.
@@ -943,21 +1005,52 @@ public class OverlayService extends AccessibilityService {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        // Sideways means turned from the screen's natural orientation, so a tablet or a
+        // foldable's inner screen that is landscape by nature still shows the island.
+        rotation = CutoutPosition.displayRotation(this);
         if (mView == null) return;
-        if (newConfig.orientation == Configuration.ORIENTATION_PORTRAIT && resolutionChanged()) {
-            // Screen resolution changed (e.g. FHD+ <-> WQHD+): re-measure and re-place the island.
-            x = 0;
-            y = 0;
-            minWidth = 0;
-            minHeight = 0;
-            gap = 0;
+        // The core only reports a change once the screen is back in its natural orientation.
+        if (resolutionChanged()) {
+            // Screen resolution changed (e.g. FHD+ <-> WQHD+, or another screen on a foldable):
+            // re-measure the camera and re-place the island.
+            if (recomputeCutoutDefault()) cutoutPending = false;
             rebuildOverlay();
             return;
         }
-        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE || hiddenForLockScreen()) {
+        // The camera is only measured upright (the core answers "not found" otherwise).
+        if (cutoutPending && recomputeCutoutDefault()) {
+            // Started turned: now the camera can be found, move to it.
+            cutoutPending = false;
+            placeIsland();
+        }
+        applyIslandVisibility();
+    }
+
+    /** Moves the island to the saved (or camera) position without rebuilding it. */
+    private void placeIsland() {
+        applyMetrics();
+        if (!(mView.getLayoutParams() instanceof WindowManager.LayoutParams)) return;
+        WindowManager.LayoutParams p = (WindowManager.LayoutParams) mView.getLayoutParams();
+        p.y = y;
+        if (!islandExpanded()) p.x = x;
+        try {
+            if (mView.getParent() != null) mWindowManager.updateViewLayout(mView, p);
+        } catch (Throwable t) {
+            Log.w("OverlayService", "Could not move the island", t);
+        }
+    }
+
+    /** Shows the island, or hides it while locked, sideways or during a screenshot. */
+    private void applyIslandVisibility() {
+        if (mView == null) return;
+        if (!shouldShow()) {
             mView.setVisibility(View.INVISIBLE);
-        } else mView.setVisibility(View.VISIBLE);
-        refreshBubble();
+            hideBubble();
+        } else {
+            mView.setVisibility(View.VISIBLE);
+            refreshBubble();
+        }
     }
 
     // ------------------------------------------------------------ lock screen and screen size
@@ -973,10 +1066,10 @@ public class OverlayService extends AccessibilityService {
         }
     }
 
-    /** True when the island must stay hidden because the phone is locked. */
-    private boolean hiddenForLockScreen() {
-        if (sharedPreferences.getBoolean("enable_on_lockscreen", false)) return false;
-        return screenLocked || isKeyguardLocked();
+    /** False while sideways, locked (unless shown on the lock screen) or during a screenshot. */
+    private boolean shouldShow() {
+        return LayoutCore.visible(landscape, rotation, screenLocked, isKeyguardLocked(),
+                sharedPreferences.getBoolean("enable_on_lockscreen", false), isOverlayHiddenByScreenshot);
     }
 
     /** Re-reads the screen size; true when the portrait resolution or density changed. */
@@ -993,33 +1086,49 @@ public class OverlayService extends AccessibilityService {
             mWindowManager.getDefaultDisplay().getMetrics(now);
         }
         now.density = getResources().getDisplayMetrics().density;
-        if (now.widthPixels > now.heightPixels) return false; // not portrait yet
-        boolean densityChanged = oldDensity > 0 && Math.abs(now.density - oldDensity) > 0.01f;
-        boolean changed = oldW != 0 && (now.widthPixels != Math.min(oldW, oldH) || densityChanged);
+        LayoutCore.Resolution r = LayoutCore.resolution(oldW, oldH, oldDensity, now.widthPixels, now.heightPixels,
+                now.density, rotation);
+        if (!r.portrait) return false; // not portrait yet: measure again once it is
         metrics.widthPixels = now.widthPixels;
         metrics.heightPixels = now.heightPixels;
         metrics.density = now.density;
-        return changed;
+        return r.changed;
     }
 
     /** Size of the cover / icon inside the small island, in pixels. */
     public int coverSize() {
-        return Math.round(minHeight * 0.65f);
+        return layout != null ? layout.coverSize : Math.round(minHeight * 0.65f);
+    }
+
+    /** Width of the open island (screen width less a small margin), in pixels. */
+    public int expandedWidth() {
+        return layout != null ? layout.expandedWidth : Math.min(metrics.widthPixels - dpToInt(15), dpToInt(480));
+    }
+
+    /** Island sizes and position from the core (settings, screen size, camera position). */
+    private LayoutCore.Metrics layout;
+
+    private void applyMetrics() {
+        layout = LayoutCore.metrics(getResources().getDisplayMetrics().density, metrics.widthPixels,
+                metrics.heightPixels, sharedPreferences, defaultXPercent, defaultYPercent);
+        minWidth = layout.minWidth;
+        minHeight = layout.minHeight;
+        gap = layout.gap;
+        x = layout.x;
+        y = layout.y;
     }
 
     // ------------------------------------------------------------ gestures on the idle island
 
-    private static final long DOUBLE_TAP_MS = 300;
     private long lastIdleTap = 0;
     private final Runnable singleTapRunnable = () -> runGesture("gesture_tap");
 
+    private JSONObject gestureSettings() {
+        return GestureCore.settings(sharedPreferences);
+    }
+
     private String gestureAction(String key) {
-        String[] keys = com.theglitchh.NothingLand.activities.GestureSettingsActivity.KEYS;
-        String[] defaults = com.theglitchh.NothingLand.activities.GestureSettingsActivity.DEFAULTS;
-        for (int i = 0; i < keys.length; i++) {
-            if (keys[i].equals(key)) return sharedPreferences.getString(key, defaults[i]);
-        }
-        return sharedPreferences.getString(key, QuickActions.NONE);
+        return GestureCore.action(key, gestureSettings());
     }
 
     /** Runs the action for a gesture key; false when nothing is configured. */
@@ -1027,23 +1136,30 @@ public class OverlayService extends AccessibilityService {
         String action = gestureAction(key);
         if (action == null || QuickActions.NONE.equals(action)) return false;
         haptic(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (QuickActions.SCREENSHOT.equals(action) && mView != null && mView.getVisibility() == View.VISIBLE) {
+            // Take the island out of the picture first, then capture.
+            hideOverlayOnScreenshot();
+            mHandler.postDelayed(() -> QuickActions.run(this, action, this::showCard), 250);
+            return true;
+        }
         return QuickActions.run(this, action, this::showCard);
     }
 
     private void onIdleTap() {
-        boolean hasDouble = !QuickActions.NONE.equals(gestureAction("gesture_double_tap"));
-        long now = System.currentTimeMillis();
-        if (hasDouble && now - lastIdleTap < DOUBLE_TAP_MS) {
-            mHandler.removeCallbacks(singleTapRunnable);
-            lastIdleTap = 0;
-            runGesture("gesture_double_tap");
-            return;
-        }
-        lastIdleTap = now;
-        if (hasDouble) {
-            mHandler.postDelayed(singleTapRunnable, DOUBLE_TAP_MS);
-        } else {
-            runGesture("gesture_tap");
+        GestureCore.Tap t = GestureCore.tap(SystemClock.uptimeMillis(), lastIdleTap, gestureSettings());
+        if (t.cancelPending) mHandler.removeCallbacks(singleTapRunnable);
+        lastIdleTap = t.lastTapMs;
+        switch (t.run) {
+            case "double_tap":
+                runGesture("gesture_double_tap");
+                break;
+            case "later":
+                // Wait to see whether a second tap follows.
+                mHandler.postDelayed(singleTapRunnable, t.delayMs);
+                break;
+            default:
+                runGesture("gesture_tap");
+                break;
         }
     }
 
@@ -1065,17 +1181,20 @@ public class OverlayService extends AccessibilityService {
      * forcing its own window relayout). A hardware layer is used while it runs.
      * Switch off with the "Smooth animations" setting to get the classic path.
      */
-    private void animateOverlaySmooth(int h, int w, int initW, boolean expanded, CallBack callBackStart,
-                                      CallBack callBackEnd, CallBack onChange) {
+    private void animateOverlaySmooth(LayoutCore.Anim target, CallBack callBackStart, CallBack callBackEnd,
+                                      CallBack onChange) {
         final View view = mView;
         WindowManager.LayoutParams params = (WindowManager.LayoutParams) view.getLayoutParams();
         final int startH = params.height;
         final int startW = view.getMeasuredWidth();
         final int startX = params.x;
-        final int targetX = expanded ? 0 : x;
+        final int h = target.height;
+        final int w = target.width;
+        final int targetX = target.x;
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(expanded ? 450 : 380);
-        animator.setInterpolator(w != 0 ? new OvershootInterpolator(0.8f) : new DecelerateInterpolator());
+        animator.setDuration(target.durationMs);
+        animator.setInterpolator(target.overshoot > 0 ? new OvershootInterpolator(target.overshoot)
+                : new DecelerateInterpolator());
         animator.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
             float linear = a.getAnimatedFraction();
@@ -1097,10 +1216,14 @@ public class OverlayService extends AccessibilityService {
             @Override
             public void onAnimationEnd(Animator animation) {
                 view.setLayerType(View.LAYER_TYPE_NONE, null);
-                if (islandAnimator == animation) islandAnimator = null;
+                if (islandAnimator == animation) {
+                    islandAnimator = null;
+                    islandAnimatorEnd = null;
+                    islandAnimatorView = null;
+                }
                 if (view != mView) return; // the island was rebuilt meanwhile
                 callBackEnd.onFinish();
-                if (initW == ViewGroup.LayoutParams.WRAP_CONTENT) {
+                if (target.wrapAfter) {
                     params.width = ViewGroup.LayoutParams.WRAP_CONTENT;
                 }
                 params.x = targetX;
@@ -1109,19 +1232,55 @@ public class OverlayService extends AccessibilityService {
             }
         });
         islandAnimator = animator;
+        islandAnimatorEnd = callBackEnd;
+        islandAnimatorView = view;
         animator.start();
     }
 
     private ValueAnimator islandAnimator;
+    /** End callback and view of the running island animation. */
+    private CallBack islandAnimatorEnd;
+    private View islandAnimatorView;
+    /** Height / position animators of the classic path that run next to islandAnimator. */
+    private final ArrayList<ValueAnimator> extraAnimators = new ArrayList<>();
 
     /** Stops a running island animation without running its callbacks (used before a rebuild). */
     private void stopIslandAnimation() {
         ValueAnimator a = islandAnimator;
+        View v = islandAnimatorView;
         islandAnimator = null;
-        if (a == null) return;
-        a.removeAllUpdateListeners();
-        a.removeAllListeners();
-        a.cancel();
+        islandAnimatorEnd = null;
+        islandAnimatorView = null;
+        ArrayList<ValueAnimator> all = new ArrayList<>(extraAnimators);
+        extraAnimators.clear();
+        if (a != null) all.add(a);
+        for (ValueAnimator anim : all) {
+            anim.removeAllUpdateListeners();
+            anim.removeAllListeners();
+            anim.cancel();
+        }
+        if (v != null) v.setLayerType(View.LAYER_TYPE_NONE, null);
+    }
+
+    /**
+     * Stops the running animation so a new one can take over from the island's current
+     * size. Its end callback still runs (plugins finish their open/close state), but not
+     * its final resize. Callbacks may start a follow-up animation; that is cut short too.
+     */
+    private void supersedeIslandAnimation() {
+        for (int i = 0; i < 4 && islandAnimator != null; i++) {
+            CallBack end = islandAnimatorEnd;
+            View v = islandAnimatorView;
+            stopIslandAnimation();
+            if (end != null && v == mView) {
+                try {
+                    end.onFinish();
+                } catch (Throwable t) {
+                    Log.w("OverlayService", "Animation end failed", t);
+                }
+            }
+        }
+        stopIslandAnimation();
     }
 
     // ------------------------------------------------------------ wallpaper colour
@@ -1138,23 +1297,14 @@ public class OverlayService extends AccessibilityService {
             android.app.WallpaperManager wm = android.app.WallpaperManager.getInstance(this);
             android.app.WallpaperColors colors = wm.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM);
             if (colors == null) return null;
-            // Prefer the most colourful of the wallpaper's main colours.
+            // The core picks the most colourful of the main colours and darkens it.
             Color[] candidates = {colors.getPrimaryColor(), colors.getSecondaryColor(), colors.getTertiaryColor()};
-            float[] hsv = new float[3];
-            int best = colors.getPrimaryColor().toArgb();
-            float bestSat = -1;
+            int n = 0;
+            int[] argb = new int[candidates.length];
             for (Color c : candidates) {
-                if (c == null) continue;
-                Color.colorToHSV(c.toArgb(), hsv);
-                if (hsv[1] > bestSat) {
-                    bestSat = hsv[1];
-                    best = c.toArgb();
-                }
+                if (c != null) argb[n++] = c.toArgb();
             }
-            Color.colorToHSV(best, hsv);
-            hsv[1] = Math.min(hsv[1], 0.85f);
-            hsv[2] = Math.max(0.18f, Math.min(hsv[2], 0.40f));
-            return Color.HSVToColor(hsv);
+            return ColorCore.fromWallpaper(Arrays.copyOf(argb, n));
         } catch (Throwable t) {
             Log.w("OverlayService", "Could not read wallpaper colours", t);
             return null;
@@ -1195,7 +1345,7 @@ public class OverlayService extends AccessibilityService {
     private void applyIslandColor() {
         if (mView == null || imageBackground) return;
         int c = currentIslandColor();
-        textColor = isColorDark(c) ? getColor(R.color.white) : getColor(R.color.black);
+        textColor = ColorCore.textColor(c);
         mView.setBackgroundTintList(ColorStateList.valueOf(c));
         View main = mView.findViewById(R.id.main);
         if (main != null) main.setBackgroundTintList(ColorStateList.valueOf(c));
@@ -1217,13 +1367,11 @@ public class OverlayService extends AccessibilityService {
 
     /** Puts a plugin in front of the others (bubble tap, or an incoming call). */
     public void promote(BasePlugin plugin) {
-        if (!queued.contains(plugin.getID())) {
+        if (!QueueCore.promote(queued, plugin.getID())) {
             // Stale bubble (that activity already ended).
             refreshBubble();
             return;
         }
-        queued.remove(plugin.getID());
-        queued.add(0, plugin.getID());
         bindPlugin();
     }
 
@@ -1237,24 +1385,25 @@ public class OverlayService extends AccessibilityService {
 
     private boolean islandExpanded() {
         if (mView == null) return false;
-        return mView.getWidth() > metrics.widthPixels * 0.6f || mView.getHeight() > minHeight * 1.5f;
+        return LayoutCore.expanded(mView.getWidth(), mView.getHeight(), metrics.widthPixels, minHeight);
     }
 
     private void updateBubble() {
         try {
-            if (mView == null || mView.getVisibility() != View.VISIBLE || islandExpanded()
-                    || !sharedPreferences.getBoolean("split_bubble", true) || queued.size() < 2) {
+            if (mView == null) {
                 hideBubble();
                 return;
             }
+            List<String> candidates = QueueCore.bubbleCandidates(queued, mView.getVisibility() == View.VISIBLE,
+                    islandExpanded(), sharedPreferences.getBoolean("split_bubble", true));
             Drawable icon = null;
             String id = null;
-            for (int i = 1; i < queued.size() && icon == null; i++) {
-                final String qid = queued.get(i);
-                Optional<BasePlugin> p = plugins.stream().filter(pl -> pl.getID().equals(qid)).findFirst();
-                if (p.isPresent()) {
-                    icon = p.get().getMiniIcon();
+            for (String qid : candidates) {
+                BasePlugin p = findPlugin(qid);
+                icon = p != null ? p.getMiniIcon() : null;
+                if (icon != null) {
                     id = qid;
+                    break;
                 }
             }
             if (icon == null) {
@@ -1295,7 +1444,8 @@ public class OverlayService extends AccessibilityService {
             haptic(HapticFeedbackConstants.VIRTUAL_KEY);
             final String id = bubblePluginId;
             if (id == null) return;
-            plugins.stream().filter(pl -> pl.getID().equals(id)).findFirst().ifPresent(this::promote);
+            BasePlugin p = findPlugin(id);
+            if (p != null) promote(p);
         });
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
@@ -1308,16 +1458,13 @@ public class OverlayService extends AccessibilityService {
 
     private void positionBubble() {
         WindowManager.LayoutParams p = (WindowManager.LayoutParams) mView.getLayoutParams();
-        int islandCenter = p.x;
-        int half = mView.getWidth() / 2;
-        int size = minHeight;
-        int offset = half + dpToInt(6) + size / 2;
-        int right = islandCenter + offset;
-        // Put it on the left if it would run off the right edge.
-        bubbleParams.x = (right + size / 2 > metrics.widthPixels / 2) ? islandCenter - offset : right;
-        bubbleParams.y = p.y + (mView.getHeight() - size) / 2;
-        bubbleParams.width = size;
-        bubbleParams.height = size;
+        // Right of the island, or on the left if it would run off the right edge.
+        int[] b = LayoutCore.bubble(p.x, p.y, mView.getWidth(), mView.getHeight(), minHeight,
+                layout != null ? layout.bubbleSpacing : dpToInt(6), metrics.widthPixels);
+        bubbleParams.x = b[0];
+        bubbleParams.y = b[1];
+        bubbleParams.width = b[2];
+        bubbleParams.height = b[2];
         mWindowManager.updateViewLayout(bubbleView, bubbleParams);
     }
 
