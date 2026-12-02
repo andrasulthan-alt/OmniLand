@@ -111,6 +111,11 @@ pub fn detect(a: &Value) -> Option<&'static str> {
         }
     }
     if !ongoing {
+        // Google Clock (and others) post a running timer without the ongoing flag;
+        // its channel or its buttons give it away. Alarms (Snooze / Dismiss) are not timers.
+        if CLOCK_APPS.contains(&pkg) && clock_activity(a, &actions) {
+            return allow("timers", TYPE_TIMER);
+        }
         return None;
     }
     let lower = format!("{} {}", args::str(a, "title"), args::str(a, "text")).to_lowercase();
@@ -130,6 +135,20 @@ pub fn detect(a: &Value) -> Option<&'static str> {
         return allow("progress", TYPE_PROGRESS);
     }
     None
+}
+
+/// A clock app's notification that is a timer or stopwatch (not an alarm).
+fn clock_activity(a: &Value, actions: &[Option<String>]) -> bool {
+    if find_action(actions, words::is_alarm_control).is_some() {
+        return false;
+    }
+    let channel = args::str(a, "channel").to_lowercase();
+    if channel.contains("alarm") {
+        return false;
+    }
+    channel.contains("timer")
+        || channel.contains("stopwatch")
+        || find_action(actions, words::is_clock_control).is_some()
 }
 
 /// `live.build`'s ringing test: CallStyle's call type when there is one, else a
@@ -322,6 +341,63 @@ mod tests {
 
     fn t(a: Value) -> Option<&'static str> {
         detect(&a)
+    }
+
+    #[test]
+    fn clock_timer_without_ongoing_flag() {
+        // Google Clock: running timer, flags 0x100 only, "Timers" channel.
+        let google = json!({"package":"com.google.android.deskclock","flags":0x100,
+            "channel":"Timers","actions":["Pause","Add 1 min"]});
+        assert_eq!(t(google), Some(TYPE_TIMER));
+        // Paused, found by its buttons alone.
+        assert_eq!(
+            t(json!({"package":"com.android.deskclock","actions":["Resume","Reset"]})),
+            Some(TYPE_TIMER)
+        );
+        assert_eq!(
+            t(json!({"package":"com.sec.android.app.clockpackage","actions":["Jeda","Batal"]})),
+            Some(TYPE_TIMER)
+        );
+        assert_eq!(
+            t(json!({"package":"com.google.android.deskclock","channel":"Stopwatch","actions":[]})),
+            Some(TYPE_TIMER)
+        );
+        // Alarms are not timers, ringing or upcoming.
+        assert_eq!(
+            t(
+                json!({"package":"com.google.android.deskclock","channel":"Firing","actions":["Snooze","Stop"]})
+            ),
+            None
+        );
+        assert_eq!(
+            t(
+                json!({"package":"com.google.android.deskclock","channel":"Upcoming alarms","actions":["Dismiss now"]})
+            ),
+            None
+        );
+        assert_eq!(
+            t(
+                json!({"package":"com.google.android.deskclock","channel":"Alarm","actions":["Pause"]})
+            ),
+            None
+        );
+        // Other apps still need the ongoing flag, and the switch still applies.
+        assert_eq!(
+            t(json!({"package":"com.example","actions":["Pause"]})),
+            None
+        );
+        assert_eq!(
+            t(
+                json!({"package":"com.google.android.deskclock","channel":"Timers",
+                "actions":["Pause"],"prefs":{"timers":false}})
+            ),
+            None
+        );
+        // A clock app's other notifications stay normal ones.
+        assert_eq!(
+            t(json!({"package":"com.google.android.deskclock","actions":[]})),
+            None
+        );
     }
 
     #[test]

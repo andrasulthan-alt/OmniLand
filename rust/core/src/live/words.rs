@@ -176,6 +176,61 @@ pub fn is_resume(label: &str) -> bool {
     matches(label, &RESUME)
 }
 
+const PAUSE: Words = Words {
+    whole: &[
+        "pause",
+        "jeda",
+        "pausa",
+        "pausar",
+        "pausieren",
+        "mettre en pause",
+        "\u{43f}\u{430}\u{443}\u{437}\u{430}", // пауза
+    ],
+    anywhere: &["\u{6682}\u{505c}", "\u{4e00}\u{6642}\u{505c}\u{6b62}"], // 暂停 一時停止
+};
+
+/// Extra buttons a running timer or stopwatch has besides pause/resume.
+const CLOCK_EXTRA: Words = Words {
+    whole: &[
+        "lap",
+        "reset",
+        "putaran",
+        "atur ulang",
+        "add 1 min",
+        "add 1 minute",
+        "add minute",
+        "tambah 1 mnt",
+        "tambah 1 menit",
+        "+1 min",
+        "+ 1 min",
+    ],
+    anywhere: &["+1:00", "+ 1:00", "+1m", "+ 1m"],
+};
+
+/// Buttons of an alarm (ringing or upcoming), which is not a timer.
+const ALARM: Words = Words {
+    whole: &[
+        "snooze",
+        "dismiss",
+        "dismiss now",
+        "tunda",
+        "abaikan",
+        "posponer",
+        "schlummern",
+        "rappel",
+    ],
+    anywhere: &[],
+};
+
+/// Pause, resume, "+1:00", lap or reset: a running or paused timer/stopwatch.
+pub fn is_clock_control(label: &str) -> bool {
+    matches(label, &PAUSE) || matches(label, &RESUME) || matches(label, &CLOCK_EXTRA)
+}
+
+pub fn is_alarm_control(label: &str) -> bool {
+    matches(label, &ALARM)
+}
+
 /// Speaker and mute buttons of an ongoing call: useful, but never the main button.
 pub fn is_call_toggle(label: &str) -> bool {
     matches(label, &SPEAKER) || matches(label, &MUTE)
