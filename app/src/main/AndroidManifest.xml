@@ -5,6 +5,8 @@
 
     <!-- Only used to check GitHub for a newer OmniLand release. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Wi-Fi state for the hotspot mini event and live activity. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
