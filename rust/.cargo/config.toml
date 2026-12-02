@@ -1,0 +1,8 @@
+# 64-bit Android phones may use 16 KB memory pages (required for new Play
+# uploads): align the library's segments to 16 KB. Only the Android targets
+# get this; host builds (cargo test / clippy) are unaffected.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
