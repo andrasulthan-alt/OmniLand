@@ -416,6 +416,8 @@ public class NotiService extends NotificationListenerService {
         JSONObject a = Native.obj(
                 "package", sbn.getPackageName(),
                 "category", n.category,
+                // Google Clock's running timer is not "ongoing"; its channel ("Timers") tells.
+                "channel", n.getChannelId() != null ? n.getChannelId() : "",
                 "flags", n.flags,
                 "chrono", e.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false),
                 "countdown", e.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false),
