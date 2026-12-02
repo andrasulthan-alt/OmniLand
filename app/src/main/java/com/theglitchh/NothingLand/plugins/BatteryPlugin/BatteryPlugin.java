@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.EventsCore;
 import com.theglitchh.NothingLand.plugins.BasePlugin;
 import com.theglitchh.NothingLand.services.OverlayService;
 import com.theglitchh.NothingLand.utils.SettingStruct;
@@ -58,19 +59,14 @@ public class BatteryPlugin extends BasePlugin {
         com.theglitchh.NothingLand.utils.Broadcasts.register(ctx, receiver, new IntentFilter(ctx.getPackageName() + ".COLOR_CHANGED"));
     }
 
-    /** "Full in 1h 20m" from the system's own estimate (Android 9+), or "" if unknown. */
-    private String timeToFull() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return "";
+    /** The system's time-to-full estimate in ms (Android 9+), or -1 if unknown. */
+    private long chargeTimeRemaining() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return -1;
         try {
             BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
-            long ms = bm.computeChargeTimeRemaining();
-            if (ms <= 0) return "";
-            long min = ms / 60000;
-            if (min < 1) return " · almost full";
-            if (min < 60) return " · " + min + "m";
-            return " · " + (min / 60) + "h " + (min % 60) + "m";
+            return bm.computeChargeTimeRemaining();
         } catch (Exception e) {
-            return "";
+            return -1;
         }
     }
 
@@ -95,33 +91,30 @@ public class BatteryPlugin extends BasePlugin {
     private final BroadcastReceiver mBroadcastReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-            boolean isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING;
-            boolean plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-            int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
-            if (level >= 0 && scale > 0) batteryPercent = level * 100 / (float) scale;
-            // This broadcast repeats on every level/temperature change. Only show the
-            // charging pill when the charger is plugged in, not again and again.
-            Boolean before = lastPlugged;
-            lastPlugged = plugged;
-            boolean justPlugged = plugged && before != null && !before;
-            if (!justPlugged && (plugged || isCharging)) {
+            if (ctx == null) return;
+            // This broadcast repeats on every level/temperature change. The core shows
+            // the charging pill only when the charger is plugged in, not again and again.
+            EventsCore.Battery b = EventsCore.battery(
+                    intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1),
+                    intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+                    intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+                    intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
+                    lastPlugged, batteryPercent);
+            batteryPercent = b.percent;
+            lastPlugged = b.plugged;
+            if ("update".equals(b.action)) {
                 updateView();
                 return;
             }
-            if (justPlugged) {
+            if ("show".equals(b.action)) {
                 ctx.enqueue(BatteryPlugin.this);
                 updateView();
-
-                new Handler().postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        // Dequeue after 3 seconds
-                        ctx.dequeue(BatteryPlugin.this);
-                    }
-                }, 3000); // 3000 milliseconds (3 seconds)
+                // One timer at a time: plugging in again within 3 s used to have the
+                // old timer cut the new pill short.
+                handler.removeCallbacks(hidePill);
+                handler.postDelayed(hidePill, b.hideAfterMs);
             } else {
+                handler.removeCallbacks(hidePill);
                 ctx.dequeue(BatteryPlugin.this);
                 if (tv != null && batteryImageView != null) {
                     ValueAnimator valueAnimator = ValueAnimator.ofInt(0, ctx.dpToInt(0));
@@ -146,14 +139,19 @@ public class BatteryPlugin extends BasePlugin {
     };
     private TextView tv;
     private BatteryImageView batteryImageView;
+    private final Handler handler = new Handler(android.os.Looper.getMainLooper());
+    private final Runnable hidePill = () -> {
+        if (ctx != null) ctx.dequeue(BatteryPlugin.this);
+    };
 
     private void updateView() {
         if (mView != null) {
-            tv.setText((int) batteryPercent + "%" + timeToFull());
+            tv.setText(EventsCore.batteryText(batteryPercent, chargeTimeRemaining()));
             batteryImageView.updateBatteryPercent(batteryPercent);
             // The island's settings bundle has the latest accent colour (stored
             // preferences in this process are only read once at start).
-            int accent = ctx.sharedPreferences.getInt("Allaccent_color", Color.RED);
+            // Same default as the rest of the app (Nothing red), not plain #FF0000.
+            int accent = ctx.sharedPreferences.getInt("Allaccent_color", ctx.getColor(R.color.md_theme_dark_inversePrimary));
             batteryImageView.setStrokeColor(accent);
             tv.setTextColor(accent);
         }
@@ -190,14 +188,15 @@ public class BatteryPlugin extends BasePlugin {
 
     @Override
     public void onDestroy() {
+        handler.removeCallbacks(hidePill);
         try {
             if (ctx != null) ctx.unregisterReceiver(mBroadcastReceiver);
         } catch (Exception ignored) {
         }
-        try {
-            if (ctx != null) ctx.unregisterReceiver(receiver);
-        } catch (Exception ignored) {
-        }
+        com.theglitchh.NothingLand.utils.Broadcasts.unregister(ctx, receiver);
+        // A switched-off plugin must not react to the next battery broadcast.
+        ctx = null;
+        mView = null;
     }
 
     @Override
