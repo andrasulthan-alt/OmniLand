@@ -77,13 +77,14 @@ public class MusicService extends Service {
                 }
             });
         }
-        session.setMetadata(new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Test Album")
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, DURATION_MS)
-                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
-                .build());
+        try {
+            session.setMetadata(metadata(title, artist, art));
+        } catch (RuntimeException e) {
+            // Some Android versions can't send a HARDWARE bitmap to other apps.
+            Log.w(TAG, "hardware art refused, sending a normal bitmap: " + e);
+            art = art(false);
+            session.setMetadata(metadata(title, artist, art));
+        }
         session.setActive(true);
         setPlaying(true);
         startSilence();
@@ -105,6 +106,16 @@ public class MusicService extends Service {
         Log.i(TAG, getPackageName() + " playing \"" + title + "\" by " + artist
                 + (art.getConfig() == Bitmap.Config.HARDWARE ? " (hardware art)" : ""));
         return START_NOT_STICKY;
+    }
+
+    private static MediaMetadata metadata(String title, String artist, Bitmap art) {
+        return new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Test Album")
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, DURATION_MS)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+                .build();
     }
 
     private static String text(Intent in, String key, String def) {
