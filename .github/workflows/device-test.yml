@@ -2,9 +2,11 @@ name: Device test
 
 # Boots Android emulators (Android 12 to 16), installs OmniLand, switches on its
 # notification listener and accessibility service and checks the island really
-# works: notifications, demo call/timer/download, gestures, rotation, lock screen
-# and the settings screens. Screenshots, dumps and logcat are kept as artifacts
-# (device-test-api<N>); the job summary has PASS/FAIL per check per Android version.
+# works: notifications, demo call/timer/download, gestures, rotation, lock screen,
+# the settings screens, and other apps: music, WhatsApp/Telegram, Samsung call and
+# timer (stand-in apps), a real call and timer, the flashlight, headphones and
+# Bluetooth. Screenshots, dumps and logcat are kept as artifacts (device-test-api<N>);
+# the job summary has PASS/FAIL per check per Android version.
 
 on:
   workflow_dispatch:
@@ -86,6 +88,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # Stand-ins for Spotify, YouTube Music, WhatsApp, Telegram, Samsung Clock and
+      # Samsung Phone (same package names), plus a flashlight probe. Own Gradle build
+      # in testapps/, so nothing of it reaches the OmniLand APK.
+      - name: Build the stand-in apps
+        run: ./gradlew -p testapps assembleDebug --stacktrace
+
+      - name: Upload the stand-in apps
+        uses: actions/upload-artifact@v4
+        with:
+          name: omniland-test-apps
+          path: testapps/app/build/outputs/apk/*/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
   device-test:
     name: Device test (${{ matrix.label }})
     needs: build
@@ -112,6 +128,12 @@ jobs:
         with:
           name: omniland-device-test-apk
           path: apk
+
+      - name: Download the stand-in apps
+        uses: actions/download-artifact@v4
+        with:
+          name: omniland-test-apps
+          path: test-apps
 
       - name: Find the APK
         run: |
@@ -165,10 +187,10 @@ jobs:
           ram-size: 4096M
           channel: stable
           emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
           disable-animations: true
           # One line: the action runs every script line as its own `sh -c`.
-          script: bash scripts/device-test.sh "$OMNILAND_APK" device-test-out
+          script: bash scripts/device-test.sh "$OMNILAND_APK" device-test-out "$GITHUB_WORKSPACE/test-apps"
 
       - name: Upload evidence
         if: always()
