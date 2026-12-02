@@ -38,21 +38,21 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.97.0
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - name: Install cargo-ndk
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
 
-      # Same as build-apk.yml: Gradle refuses to build unless all four ABIs are there.
+      # Same as build-apk.yml: Gradle refuses to build unless all three ABIs are there.
       - name: Build the Rust core for Android
         working-directory: rust
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -P 26 \
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 \
             -o ../app/src/main/jniLibs build --release -p omniland-android
-          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+          for abi in arm64-v8a armeabi-v7a x86_64; do
             test -s "../app/src/main/jniLibs/$abi/libomniland.so"
           done
           ls -la ../app/src/main/jniLibs/*
@@ -73,7 +73,7 @@ jobs:
           # Listing to a file first: grep -q closing a pipe early would trip pipefail.
           unzip -l "$apk" > "$RUNNER_TEMP/apk-files.txt"
           grep 'libomniland\.so' "$RUNNER_TEMP/apk-files.txt"
-          for abi in x86_64 arm64-v8a armeabi-v7a x86; do
+          for abi in x86_64 arm64-v8a armeabi-v7a; do
             if ! grep -q "lib/$abi/libomniland\.so" "$RUNNER_TEMP/apk-files.txt"; then
               echo "::error::lib/$abi/libomniland.so is missing from $apk"
               exit 1
