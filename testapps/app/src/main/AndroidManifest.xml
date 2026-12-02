@@ -9,7 +9,7 @@
         android:icon="@android:drawable/sym_def_app_icon"
         android:label="${appLabel}">
 
-        <!-- Started by the test with `am start ... --es do <what>`; also the launcher
+        <!-- Started by the test with am start and a "do" extra; also the launcher
              entry, so "open the app" from the island lands here. -->
         <activity
             android:name=".Fake"
