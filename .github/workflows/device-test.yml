@@ -88,7 +88,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Stand-ins for Spotify, YouTube Music, WhatsApp, Telegram, Samsung Clock and
+      # Stand-ins for Spotify, Deezer, WhatsApp, Telegram, Samsung Clock and
       # Samsung Phone (same package names), plus a flashlight probe. Own Gradle build
       # in testapps/, so nothing of it reaches the OmniLand APK.
       - name: Build the stand-in apps
