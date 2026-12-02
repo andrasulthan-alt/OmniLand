@@ -18,7 +18,7 @@ public class App extends Application {
 
     /** Shared with the island: the "Material You colours" setting (off by default). */
     public static boolean materialYouEnabled(android.content.Context ctx) {
-        return ctx.getSharedPreferences(ctx.getPackageName(), MODE_PRIVATE)
-                .getBoolean("wallpaper_color", false);
+        return com.theglitchh.NothingLand.core.SettingsCore.getBool(
+                ctx.getSharedPreferences(ctx.getPackageName(), MODE_PRIVATE), "wallpaper_color", false);
     }
 }
