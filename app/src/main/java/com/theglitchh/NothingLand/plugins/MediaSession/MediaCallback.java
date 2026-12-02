@@ -14,6 +14,15 @@ public class MediaCallback extends MediaController.Callback {
     public MediaCallback(MediaController mCurrent, MediaSessionPlugin context) {
         this.mCurrent = mCurrent;
         this.ctx = context;
+    }
+
+    /**
+     * Starts following this player: listen first, then read its state. Read first and a
+     * player that starts playing right after creating its session (most do) could change
+     * state in between, unseen, and stay out of the island until its next change.
+     */
+    void follow() {
+        mCurrent.registerCallback(this);
         try {
             // A player without a playback state is idle, not playing (the old default of
             // "playing" let its next metadata update pop the island open).

@@ -218,7 +218,7 @@ public class MediaSessionPlugin extends BasePlugin {
             if (callbackMap.get(x.getSessionToken()) != null) continue;
             MediaCallback c = new MediaCallback(x, this);
             callbackMap.put(x.getSessionToken(), c);
-            x.registerCallback(c);
+            c.follow();
         }
         // A newly found player may already have taken over the island.
         if (currentGone && mCurrent != null && !live.contains(mCurrent.getSessionToken())) {
@@ -283,7 +283,7 @@ public class MediaSessionPlugin extends BasePlugin {
                 if (callbackMap.get(x.getSessionToken()) != null) return;
                 MediaCallback c = new MediaCallback(x, this);
                 callbackMap.put(x.getSessionToken(), c);
-                x.registerCallback(c);
+                c.follow();
             });
         } catch (SecurityException e) {
             // Notification access isn't granted (yet). The island rebuilds itself when
