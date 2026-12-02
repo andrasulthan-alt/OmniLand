@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # On-device test for OmniLand.
 #
-#   bash scripts/device-test.sh <app-debug.apk> [output-dir]
+#   bash scripts/device-test.sh <app-debug.apk> [output-dir] [stand-in-apps-dir]
+#
+# The third argument (or FAKE_APPS) is a folder with the stand-in apps from testapps/
+# (app-<flavor>-debug.apk); without it the checks with other apps (9, 10) are skipped.
 #
 # Needs one booted emulator or phone on adb (Android 13 / API 33 is what CI uses) and a
 # debuggable APK (run-as is used to write the app's settings). It installs the app,
@@ -21,7 +24,7 @@
 
 set -uo pipefail
 
-APK=${1:?usage: device-test.sh <app.apk> [output-dir]}
+APK=${1:?usage: device-test.sh <app.apk> [output-dir] [stand-in-apps-dir]}
 OUT=${2:-device-test-out}
 HERE=$(cd "$(dirname "$0")" && pwd)
 AWK_ISLAND="$HERE/island-window.awk"
@@ -288,9 +291,9 @@ write_prefs() {
         # Existing entries, minus ours (one entry per line, as Android writes them).
         awk '/<map>/ { inmap = 1; next } /<\/map>/ { inmap = 0 } inmap' "$old" |
             grep -vE 'name="(notifications_apps|update_enabled|enable_on_lockscreen)"' || true
-        # The island only shows notifications from listed apps: the shell (cmd notification)
-        # and OmniLand itself (demo "Download complete").
-        echo "    <string name=\"notifications_apps\">com.android.shell,$PKG</string>"
+        # The island only shows notifications from listed apps: the shell (cmd notification),
+        # OmniLand itself (demo "Download complete") and the WhatsApp/Telegram stand-ins (check 9).
+        echo "    <string name=\"notifications_apps\">com.android.shell,$PKG,com.whatsapp,org.telegram.messenger</string>"
         # No update check: its dialog would sit on top of the main screen.
         echo '    <boolean name="update_enabled" value="false" />'
         # Check 7 expects the island to hide while locked.
@@ -779,6 +782,294 @@ lock_check
 key KEYCODE_WAKEUP
 sh_ wm dismiss-keyguard >/dev/null 2>&1 || true
 
+# ------------------------------------------------------------------ 9: real apps (stand-ins) and hardware
+
+# The emulator has no Spotify, WhatsApp or Samsung apps, so small stand-in apps are
+# installed under those package names (testapps/, built by the workflow). OmniLand
+# only sees package names and notifications, so to the island they are those apps.
+# The emulator's own Phone and Clock apps are used for a real call and a real timer.
+
+FAKE_ACT=io.github.omniland.fake.Fake
+fake_pkg() {
+    case $1 in
+        spotify) echo com.spotify.music ;;
+        ytmusic) echo com.google.android.apps.youtube.music ;;
+        whatsapp) echo com.whatsapp ;;
+        telegram) echo org.telegram.messenger ;;
+        samsungclock) echo com.sec.android.app.clockpackage ;;
+        samsungphone) echo com.samsung.android.incallui ;;
+        probe) echo "$PKG.probe" ;;
+    esac
+}
+declare -A FAKE_OK
+# fake <flavor> <what> [extras as one string, e.g. "--es title 'Night Drive'"]
+fake() {
+    sh_ "am start -W -n $(fake_pkg "$1")/$FAKE_ACT --es do $2 ${3:-}" >/dev/null 2>&1 || true
+}
+fake_log() { since "$1" | grep -E "OmniFake|OmniProbe" || true; }
+
+skip() { record SKIP "$@"; }
+slug() { echo "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | tr -s '-' | sed 's/-$//'; }
+
+# island_back <id> <name>: the island returns to its idle size.
+island_back() {
+    if island_wait compact "$IDLE_W" "$IDLE_H" 12 "$2-gone"; then
+        pass "$1" "island goes back to idle after $2" "$(island_desc)"
+    else
+        fail "$1" "island goes back to idle after $2" "$(island_desc) (idle was ${IDLE_W}x${IDLE_H})"
+    fi
+}
+
+# island_shows <id> <name> <mode changed|bigger> <seconds>: from idle, the island reacts.
+island_shows() {
+    if island_wait "$3" "$IDLE_W" "$IDLE_H" "$4" "$2"; then
+        sleep 1
+        island_read "$2-shown"
+        shot "$(slug "$2")"
+        pass "$1" "$2 shows in the island" "window ${IDLE_W}x${IDLE_H} -> ${ISL_W}x${ISL_H} (largest ${MAX_W}x${MAX_H})"
+        return 0
+    fi
+    shot "$(slug "$2")-missing"
+    fail "$1" "$2 shows in the island" "island stayed ${IDLE_W}x${IDLE_H}; $(island_desc)"
+    return 1
+}
+
+# Back to idle on the home screen before each check.
+settle() {
+    key KEYCODE_HOME
+    island_wait compact "$IDLE_W" "$IDLE_H" 10 settle || true
+    sleep 1
+}
+
+log "Check 9: stand-in apps"
+FAKE_DIR=${FAKE_APPS:-${3:-}}
+if [ -z "$FAKE_DIR" ] || [ ! -d "$FAKE_DIR" ]; then
+    info "no stand-in apps given (FAKE_APPS); checks 9a-9k skipped"
+else
+    for f in spotify ytmusic whatsapp telegram samsungclock samsungphone probe; do
+        apk=$(find "$FAKE_DIR" -name "app-$f-debug.apk" | head -n1)
+        p=$(fake_pkg "$f")
+        if [ -n "$apk" ] && a install -r -g "$apk" > "$OUT/logs/install-$f.txt" 2>&1; then
+            [ "$SDK" -ge 33 ] && sh_ pm grant "$p" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+            FAKE_OK[$f]=1
+        else
+            info "stand-in $f ($p) not installed: $(tail -n1 "$OUT/logs/install-$f.txt" 2>/dev/null)"
+        fi
+    done
+    info "stand-ins installed: ${!FAKE_OK[*]}"
+fi
+
+# 9a-9c: music from a Spotify stand-in (normal album art).
+music_check() { # music_check <flavor> <id-show> <id-expand> <id-tap> <id-stop> <name> <extras>
+    local f=$1 m
+    settle
+    m=$(mark)
+    fake "$f" music "$7"
+    if island_shows "$2" "$6" changed 12; then
+        # Long press opens the player: art, title, controls.
+        sh_ input swipe "$ISL_CX" "$ISL_CY" "$ISL_CX" "$ISL_CY" 1200 >/dev/null 2>&1 || true
+        if island_wait bigger "$ISL_W" "$ISL_H" 6 "$6-expanded"; then
+            sleep 1
+            shot "$(slug "$6")-expanded"
+            pass "$3" "$6: long press opens the player" "$(island_desc)"
+        else
+            shot "$(slug "$6")-expanded"
+            fail "$3" "$6: long press opens the player" "$(island_desc)"
+        fi
+        tap $((SW / 2)) $((SH * 55 / 100))
+        island_wait compact "$ISL_W" "$ISL_H" 6 "$6-collapse" || true
+        sleep 1
+        # A tap on the music pill does something visible to the player: play/pause or
+        # opening the app (both are logged by the stand-in).
+        island_read "$6-tap"
+        local mt
+        mt=$(mark)
+        tap "$ISL_CX" "$ISL_CY"
+        sleep 3
+        if fake_log "$mt" | grep -qE "$(fake_pkg "$f") (do=open|session (play|pause))"; then
+            pass "$4" "$6: tap on the island reaches the player" "$(fake_log "$mt" | grep -oE "(do=open|session (play|pause))" | head -n1)"
+        else
+            fail "$4" "$6: tap on the island reaches the player" "no play/pause or open logged by the stand-in"
+        fi
+        key KEYCODE_HOME
+        sleep 1
+    fi
+    info "$6 stand-in log: $(fake_log "$m" | grep -m1 -oE 'playing .*' || echo none)"
+    fake "$f" music_stop
+    island_back "$5" "the music stops"
+}
+if [ "${FAKE_OK[spotify]:-0}" = 1 ]; then
+    music_check spotify 9a 9b 9c 9d "Spotify music" "--es title Night_Drive --es artist The_Test_Band"
+else
+    skip 9a "Spotify music shows in the island" "stand-in not installed"
+fi
+# 9e-9h: YouTube Music, album art sent as a HARDWARE bitmap.
+if [ "${FAKE_OK[ytmusic]:-0}" = 1 ]; then
+    music_check ytmusic 9e 9f 9g 9h "YouTube Music" "--es title Morning_Run --es artist Studio_Two --ez hardware_art true"
+else
+    skip 9e "YouTube Music shows in the island" "stand-in not installed (the image may ship the real app)"
+fi
+
+# 9i-9j: WhatsApp group message.
+if [ "${FAKE_OK[whatsapp]:-0}" = 1 ]; then
+    settle
+    fake whatsapp message "--es group Family --ez group_flag true --es sender Rina --es text Dinner_at_seven"
+    island_shows 9i "WhatsApp group message" changed 10
+    fake whatsapp clear
+    island_back 9j "the WhatsApp message is cleared"
+    # 9k-9l: WhatsApp ringing voice call (no CallStyle, Decline/Answer buttons).
+    settle
+    fake whatsapp call "--es caller Budi"
+    island_shows 9k "WhatsApp ringing call" bigger 10
+    fake whatsapp clear
+    island_back 9l "the WhatsApp call ends"
+else
+    skip 9i "WhatsApp group message shows in the island" "stand-in not installed"
+fi
+
+# 9m-9n: Telegram group message without the group flag, Indonesian call buttons.
+if [ "${FAKE_OK[telegram]:-0}" = 1 ]; then
+    settle
+    fake telegram message "--es group Kantor --ez group_flag false --es sender Andi --es text Rapat_jam_tiga"
+    island_shows 9m "Telegram group message" changed 10
+    fake telegram clear
+    island_back 9n "the Telegram message is cleared"
+    settle
+    fake telegram call "--es caller Sari --es decline Tolak --es answer Jawab --es text Panggilan_masuk"
+    island_shows 9o "Telegram ringing call (Indonesian buttons)" bigger 10
+    fake telegram clear
+    island_back 9p "the Telegram call ends"
+else
+    skip 9m "Telegram group message shows in the island" "stand-in not installed"
+fi
+
+# 9q-9r: Samsung Phone call in progress.
+if [ "${FAKE_OK[samsungphone]:-0}" = 1 ]; then
+    settle
+    fake samsungphone ongoing_call "--es caller Mom"
+    island_shows 9q "Samsung call in progress" changed 10
+    fake samsungphone clear
+    island_back 9r "the Samsung call ends"
+else
+    skip 9q "Samsung call in progress shows in the island" "stand-in not installed"
+fi
+
+# 9s-9u: Samsung Clock timer drawn in its own view; the time must keep counting.
+if [ "${FAKE_OK[samsungclock]:-0}" = 1 ]; then
+    settle
+    fake samsungclock timer "--ei seconds 300"
+    if island_shows 9s "Samsung Clock timer" changed 10; then
+        sleep 3
+        shot samsung-clock-timer-3s-later
+        info "Samsung Clock timer: compare the two screenshots, the time should have gone down by about 3 s"
+    fi
+    fake samsungclock clear
+    island_back 9t "the Samsung Clock timer is cancelled"
+else
+    skip 9s "Samsung Clock timer shows in the island" "stand-in not installed"
+fi
+
+# 9u-9v: a real incoming call through the emulator's own Phone app.
+settle
+if a emu gsm call 5551234567 >/dev/null 2>&1; then
+    island_shows 9u "real incoming call (emulator Phone app)" bigger 15
+    a emu gsm cancel 5551234567 >/dev/null 2>&1 || true
+    island_back 9v "the real call ends"
+else
+    skip 9u "real incoming call shows in the island" "not an emulator (adb emu gsm unavailable)"
+fi
+
+# 9w-9x: a real timer in the emulator's own Clock app.
+settle
+CLOCK_PKG=$(sh_ cmd package resolve-activity --brief -a android.intent.action.SET_TIMER 2>/dev/null | tr -d '\r' | tail -n1 | cut -d/ -f1)
+if [ -n "$CLOCK_PKG" ] && [ "${CLOCK_PKG#*.}" != "$CLOCK_PKG" ]; then
+    sh_ am start -a android.intent.action.SET_TIMER --ei android.intent.extra.alarm.LENGTH 240 \
+        --ez android.intent.extra.alarm.SKIP_UI true >/dev/null 2>&1 || true
+    sleep 2
+    key KEYCODE_HOME
+    if notif_wait present "|$CLOCK_PKG|" 8; then
+        island_shows 9w "real Clock app timer ($CLOCK_PKG)" changed 10
+        sleep 3
+        shot real-clock-timer-3s-later
+    else
+        skip 9w "real Clock app timer shows in the island" "$CLOCK_PKG posted no timer notification"
+    fi
+    sh_ am force-stop "$CLOCK_PKG" >/dev/null 2>&1 || true
+    island_back 9x "the real timer is cancelled"
+else
+    skip 9w "real Clock app timer shows in the island" "no app handles SET_TIMER"
+fi
+
+# 9y-9z: double tap on the idle island switches the flashlight (the default gesture).
+if [ "${FAKE_OK[probe]:-0}" = 1 ]; then
+    settle
+    m=$(mark)
+    fake probe probe
+    sleep 3
+    if ! fake_log "$m" | grep -qE "OmniProbe.*cameras with flash: [1-9]"; then
+        skip 9y "double tap switches the flashlight on" "no camera with a flash on this device ($(fake_log "$m" | grep -m1 -oE 'cameras with flash: [0-9]+' || echo 'probe silent'))"
+    else
+        torch_tap() { # two taps well inside the 300 ms double-tap window
+            island_read torch-tap
+            sh_ "input tap $ISL_CX $ISL_CY; input tap $ISL_CX $ISL_CY" >/dev/null 2>&1 || true
+        }
+        torch_wait() { # torch_wait <true|false> <mark>
+            local end=$(($(date +%s) + 5))
+            while [ "$(date +%s)" -lt "$end" ]; do
+                fake_log "$2" | grep -qE "OmniProbe.*torch camera=[^ ]+ on=$1" && return 0
+                sleep 0.5
+            done
+            return 1
+        }
+        ok=1
+        for _ in 1 2 3; do
+            mt=$(mark)
+            torch_tap
+            if torch_wait true "$mt"; then ok=0; break; fi
+            sleep 1
+        done
+        shot torch-on
+        check $ok 9y "double tap switches the flashlight on" "$(fake_log "${mt:-$m}" | grep -m1 -oE 'torch camera=[^ ]+ on=[a-z]+' || echo 'no torch change seen')"
+        if [ "$ok" = 0 ]; then
+            sleep 1
+            ok=1
+            for _ in 1 2 3; do
+                mt=$(mark)
+                torch_tap
+                if torch_wait false "$mt"; then ok=0; break; fi
+                sleep 1
+            done
+            check $ok 9z "double tap again switches it off" "$(fake_log "$mt" | grep -m1 -oE 'torch camera=[^ ]+ on=[a-z]+' || echo 'no torch change seen')"
+        fi
+    fi
+else
+    skip 9y "double tap switches the flashlight on" "probe not installed"
+fi
+
+# 10a-10d: headphones and Bluetooth. Their broadcasts are protected, so they are sent as
+# root (emulator images allow `su`). The Bluetooth one carries no device (am can't
+# build one), so the island shows the generic "Bluetooth device" text.
+hw_event() { # hw_event <id> <name> <am broadcast args>
+    settle
+    sh_ "su 0 am broadcast $3" > "$TMPD/bcast.txt" 2>&1 || true
+    if ! grep -q "Broadcast completed" "$TMPD/bcast.txt"; then
+        skip "$1" "$2 shows in the island" "could not send as root: $(head -c 120 "$TMPD/bcast.txt" | tr '\n' ' ')"
+        return
+    fi
+    island_shows "$1" "$2" changed 8
+}
+if [ "$(sh_ "su 0 id -u" 2>/dev/null | tr -d '\r')" = 0 ]; then
+    hw_event 10a "wired headphones plugged in" "-a android.intent.action.HEADSET_PLUG --ei state 1 --es name Test_headset --ei microphone 1"
+    island_back 10b "the headphones event"
+    hw_event 10c "Bluetooth device connected" "-a android.bluetooth.device.action.ACL_CONNECTED"
+    island_back 10d "the Bluetooth event"
+    sh_ "su 0 am broadcast -a android.intent.action.HEADSET_PLUG --ei state 0" >/dev/null 2>&1 || true
+else
+    skip 10a "wired headphones plugged in shows in the island" "no root shell on this device"
+    skip 10c "Bluetooth device connected shows in the island" "no root shell on this device"
+fi
+settle
+
 # ------------------------------------------------------------------ 1c/1d: whole-run log checks
 
 log "Final log checks"
@@ -820,18 +1111,21 @@ info "OmniLand log lines since enabling the island: $(since "$m_enable" | grep -
 
 npass=$(grep -c '^PASS' "$RESULTS" || true)
 nfail=$(grep -c '^FAIL' "$RESULTS" || true)
+nskip=$(grep -c '^SKIP' "$RESULTS" || true)
+skipped=""
+[ "${nskip:-0}" -gt 0 ] && skipped=" ($nskip skipped)"
 {
     echo "OmniLand device test"
     cat "$OUT/device.txt"
     echo
-    grep -E '^(PASS|FAIL)' "$RESULTS" | sort -s -k2,2V
+    grep -E '^(PASS|FAIL|SKIP)' "$RESULTS" | sort -s -k2,2V
     echo
     grep -E '^INFO' "$RESULTS" || true
     echo
     if [ "$nfail" = 0 ]; then
-        echo "RESULT: all $npass checks passed"
+        echo "RESULT: all $npass checks passed$skipped"
     else
-        echo "RESULT: $nfail of $((npass + nfail)) checks FAILED"
+        echo "RESULT: $nfail of $((npass + nfail)) checks FAILED$skipped"
     fi
     echo "Evidence: shots/ (screenshots in order), dumps/ (dumpsys, UI dumps, prefs), logs/ (logcat, island-trace.txt)"
 } > "$OUT/summary.txt"
