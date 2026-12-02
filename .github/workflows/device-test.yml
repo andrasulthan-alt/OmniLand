@@ -1,0 +1,222 @@
+name: Device test
+
+# Boots Android emulators (Android 12 to 16), installs OmniLand, switches on its
+# notification listener and accessibility service and checks the island really
+# works: notifications, demo call/timer/download, gestures, rotation, lock screen
+# and the settings screens. Screenshots, dumps and logcat are kept as artifacts
+# (device-test-api<N>); the job summary has PASS/FAIL per check per Android version.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ NL-beta ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE*'
+
+concurrency:
+  group: device-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up JDK 11
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 11
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      # Same as build-apk.yml: Gradle refuses to build unless all four ABIs are there.
+      - name: Build the Rust core for Android
+        working-directory: rust
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -P 26 \
+            -o ../app/src/main/jniLibs build --release -p omniland-android
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            test -s "../app/src/main/jniLibs/$abi/libomniland.so"
+          done
+          ls -la ../app/src/main/jniLibs/*
+
+      - name: Fix gradlew line endings and grant execute permission
+        run: |
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+
+      # Debug build: debuggable, so the test can write the app's settings with run-as.
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Check the Rust core is inside the APK
+        run: |
+          apk=$(find app/build/outputs/apk/debug -name "*.apk" | head -n1)
+          echo "APK: $apk"
+          # Listing to a file first: grep -q closing a pipe early would trip pipefail.
+          unzip -l "$apk" > "$RUNNER_TEMP/apk-files.txt"
+          grep 'libomniland\.so' "$RUNNER_TEMP/apk-files.txt"
+          for abi in x86_64 arm64-v8a armeabi-v7a x86; do
+            if ! grep -q "lib/$abi/libomniland\.so" "$RUNNER_TEMP/apk-files.txt"; then
+              echo "::error::lib/$abi/libomniland.so is missing from $apk"
+              exit 1
+            fi
+          done
+
+      - name: Upload debug APK for the device tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: omniland-device-test-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  device-test:
+    name: Device test (${{ matrix.label }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: api31, api: 31, target: google_apis }            # Android 12
+          - { label: api32, api: 32, target: google_apis }            # Android 12L
+          - { label: api33, api: 33, target: google_apis }            # Android 13
+          - { label: api34, api: 34, target: google_apis }            # Android 14
+          - { label: api35, api: 35, target: google_apis }            # Android 15
+          - { label: api36, api: 36, target: google_apis }            # Android 16
+          # 16 KB memory pages (newer phones): the native library must be built and
+          # aligned for them or it won't load.
+          - { label: api35-16k, api: 35, target: google_apis_ps16k }
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download debug APK
+        uses: actions/download-artifact@v4
+        with:
+          name: omniland-device-test-apk
+          path: apk
+
+      - name: Find the APK
+        run: |
+          apk=$(find "$GITHUB_WORKSPACE/apk" -name "*.apk" | head -n1)
+          test -s "$apk"
+          unzip -l "$apk" > "$RUNNER_TEMP/apk-files.txt"
+          grep 'lib/x86_64/libomniland\.so' "$RUNNER_TEMP/apk-files.txt"
+          echo "OMNILAND_APK=$apk" >> "$GITHUB_ENV"
+
+      # A system image Google doesn't publish (anymore) is skipped with a clear note
+      # instead of failing; when the list itself can't be read, the test runs anyway.
+      - name: Check the system image exists
+        id: image
+        env:
+          IMAGE: system-images;android-${{ matrix.api }};${{ matrix.target }};x86_64
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if "$sdkmanager" --list --channel=0 > "$RUNNER_TEMP/sdk-list.txt" 2>/dev/null; then
+            if grep -qF "$IMAGE" "$RUNNER_TEMP/sdk-list.txt"; then
+              echo "available=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "available=false" >> "$GITHUB_OUTPUT"
+              echo "::warning::$IMAGE is not published for this runner; ${{ matrix.label }} skipped"
+              mkdir -p device-test-out
+              echo "SKIP 0    system image available -- $IMAGE is not in sdkmanager --list" > device-test-out/results.txt
+              cp device-test-out/results.txt device-test-out/summary.txt
+            fi
+          else
+            echo "::notice::could not list system images; trying $IMAGE anyway"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Enable KVM
+        if: steps.image.outputs.available == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # No AVD snapshot cache: seven system images of several GB each would push each
+      # other out of the 10 GB cache. A cold boot takes a few minutes per job.
+      - name: Run the device test
+        if: steps.image.outputs.available == 'true'
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          channel: stable
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          # One line: the action runs every script line as its own `sh -c`.
+          script: bash scripts/device-test.sh "$OMNILAND_APK" device-test-out
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-test-${{ matrix.label }}
+          path: device-test-out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### Device test ${{ matrix.label }} (${{ matrix.target }})"
+            echo '```'
+            cat device-test-out/summary.txt 2>/dev/null || echo "no summary (the emulator or the script did not get that far)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  summary:
+    name: Results per Android version
+    needs: device-test
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: device-test-api*
+          path: results
+
+      - name: PASS/FAIL per check per Android version
+        run: |
+          mkdir -p results
+          set +e
+          python3 -B scripts/device-test-summary.py results | tee summary.md
+          status=${PIPESTATUS[0]}
+          set -e
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload combined summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-test-summary
+          path: summary.md
+          if-no-files-found: warn

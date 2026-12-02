@@ -21,6 +21,58 @@ jobs:
           distribution: temurin
           java-version: 11
 
+      # The island's logic lives in Rust (rust/core). It is tested here and
+      # built into libomniland.so for every phone CPU type before Gradle runs.
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          components: clippy, rustfmt
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Check and test the Rust core
+        working-directory: rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build the Rust core for Android
+        working-directory: rust
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -P 26 \
+            -o ../app/src/main/jniLibs build --release -p omniland-android
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            test -s "../app/src/main/jniLibs/$abi/libomniland.so"
+          done
+          ls -la ../app/src/main/jniLibs/*
+
+      # Phones with 16 KB memory pages only load 64-bit libraries whose LOAD
+      # segments are aligned to at least 16 KB (0x4000).
+      - name: Check 16 KB page alignment
+        run: |
+          READELF="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for abi in arm64-v8a x86_64; do
+            so="app/src/main/jniLibs/$abi/libomniland.so"
+            aligns=$("$READELF" -lW "$so" | awk '$1 == "LOAD" { print $NF }')
+            if [ -z "$aligns" ]; then
+              echo "::error::No LOAD segments found in $so"
+              exit 1
+            fi
+            for a in $aligns; do
+              if [ $((a)) -lt $((0x4000)) ]; then
+                echo "::error::$so has a LOAD segment aligned to $a (needs 0x4000 or more)"
+                exit 1
+              fi
+            done
+            echo "$so: LOAD alignment OK ($(echo $aligns | tr '\n' ' '))"
+          done
+
       - name: Fix gradlew line endings and grant execute permission
         run: |
           sed -i 's/\r$//' gradlew
