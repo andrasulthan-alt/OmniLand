@@ -25,7 +25,6 @@ import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
-import android.os.Build;
 import android.os.Handler;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -47,17 +46,16 @@ import com.theglitchh.NothingLand.plugins.BasePlugin;
 import com.theglitchh.NothingLand.services.NotiService;
 import com.theglitchh.NothingLand.services.OverlayService;
 import com.theglitchh.NothingLand.utils.SettingStruct;
+import com.theglitchh.NothingLand.core.MediaCore;
 import com.google.android.material.imageview.ShapeableImageView;
-
-import org.apache.commons.lang3.time.DurationFormatUtils;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
+import java.util.Set;
 
 public class MediaSessionPlugin extends BasePlugin {
 
@@ -88,6 +86,11 @@ public class MediaSessionPlugin extends BasePlugin {
     Handler mHandler;
     public MediaController mCurrent;
 
+    /** Playing or only briefly between playing states; decided by the core. */
+    static boolean isPlayingLike(PlaybackState state) {
+        return MediaCore.isPlayingLike(state);
+    }
+
     private final Runnable r = new Runnable() {
         @Override
         public void run() {
@@ -96,21 +99,12 @@ public class MediaSessionPlugin extends BasePlugin {
                 closeOverlay();
                 return;
             }
-            PlaybackState state = mCurrent.getPlaybackState();
-            MediaMetadata metadata = mCurrent.getMetadata();
-            if (state == null || metadata == null || state.getPosition() < 0) {
-                closeOverlay();
-                return;
-            }
-            long elapsed = state.getPosition();
-            long total = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION);
-            elapsedView.setText(DurationFormatUtils.formatDuration(elapsed, "mm:ss", true));
-            if (total > 0) {
-                remainingView.setText("-" + DurationFormatUtils.formatDuration(Math.abs(total - elapsed), "mm:ss", true));
-                if (!seekbar_dragging) seekBar.setProgress((int) ((((float) elapsed / total) * 100)));
-            } else {
-                remainingView.setText("");
-            }
+            // The core moves the reported position on by the time since the report and
+            // keeps live streams (no position) open with empty times.
+            MediaCore.Tick t = MediaCore.tick(mCurrent.getPlaybackState(), mCurrent.getMetadata());
+            elapsedView.setText(t.elapsed);
+            remainingView.setText(t.remaining);
+            if (t.progress != null && !seekbar_dragging) seekBar.setProgress(t.progress);
             // Twice a second is plenty for a mm:ss clock; posting with no delay kept
             // the main thread busy the whole time the player was open.
             mHandler.postDelayed(r, 500);
@@ -125,6 +119,8 @@ public class MediaSessionPlugin extends BasePlugin {
     }
 
     public void closeOverlay() {
+        // Nothing to draw any more: stop listening to the audio output.
+        if (visualizer != null) visualizer.release();
         if (mView == null) {
             overlayOpen = false;
             return;
@@ -135,6 +131,7 @@ public class MediaSessionPlugin extends BasePlugin {
     }
 
     public void closeOverlay(CallBack callBack) {
+        if (visualizer != null) visualizer.release();
         if (mView == null) {
             overlayOpen = false;
             callBack.onFinish();
@@ -147,22 +144,11 @@ public class MediaSessionPlugin extends BasePlugin {
     private ImageView pause_play;
 
     public MediaController getActiveCurrent(List<MediaController> mediaControllers) {
-        if (mediaControllers.size() == 0) return null;
         try {
-            Optional<MediaController> controller = mediaControllers.stream()
-                    .filter(x -> x.getPlaybackState() != null && x.getPlaybackState().getState() == PlaybackState.STATE_PLAYING)
-                    .findFirst();
-            return controller.orElse(null);
+            return MediaCore.pickActive(mediaControllers);
         } catch (Exception e) {
             return null;
         }
-    }
-
-    private boolean isColorDark(int color) {
-        // Source : https://stackoverflow.com/a/24261119
-        double darkness = 1 - (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255;
-        // It's a dark color
-        return !(darkness < 0.5); // It's a light color
     }
 
     @SuppressLint("UseCompatLoadingForDrawables")
@@ -172,31 +158,10 @@ public class MediaSessionPlugin extends BasePlugin {
             pause_play.setImageTintList(ColorStateList.valueOf(ctx.textColor));
             ((AnimatedVectorDrawable) pause_play.getDrawable()).start();
         }
-        if (mCurrent == null || mediaSessionManager == null || visualizer == null) return;
-        int index = -1;
-        List<MediaController> controllerList = mediaSessionManager.getActiveSessions(new ComponentName(ctx.getBaseContext(), NotiService.class));
-        for (int v = 0; v < controllerList.size(); v++) {
-            if (Objects.equals(controllerList.get(v).getPackageName(), mCurrent.getPackageName())) {
-                index = v;
-                break;
-            }
-
-        }
-        if (index == -1) return;
+        if (mCurrent == null || mView == null || visualizer == null) return;
         // A controller doesn't expose its audio session id; 0 is the whole output mix.
-        visualizer.setPlayerId(0);
-    }
-
-    private int lightenColor(int colorin) {
-        Color color = Color.valueOf(colorin);
-        double fraction = 0.3;
-        float red = (float) (Math.min(255, color.red() * 255f + 255 * fraction) / 225f);
-        float green = (float) (Math.min(255, color.green() * 255f + 255 * fraction) / 225f);
-        float blue = (float) (Math.min(255, color.blue() * 255f + 255 * fraction) / 225f);
-        float alpha = color.alpha();
-
-        return Color.valueOf(red, green, blue, alpha).toArgb();
-
+        // Started once per play, not again on every track or state update.
+        if (!visualizer.isCapturing()) visualizer.setPlayerId(0);
     }
 
     private SongVisualizer visualizer;
@@ -209,28 +174,20 @@ public class MediaSessionPlugin extends BasePlugin {
             pause_play.setImageTintList(ColorStateList.valueOf(ctx.textColor));
             ((AnimatedVectorDrawable) pause_play.getDrawable()).start();
         }
+        // Paused: stop capturing the audio output (it kept running, and using battery,
+        // for as long as the island existed). It restarts on play.
+        if (visualizer != null) visualizer.release();
         last_played = Instant.now();
         mHandler.postDelayed(() -> {
             if (mediaSessionManager == null || last_played == null) return;
-            if (Math.abs(Instant.now().toEpochMilli() - last_played.toEpochMilli()) >= 60 * 1000) {
-                try {
-                    if (getActiveCurrent(mediaSessionManager.getActiveSessions(new ComponentName(ctx, NotiService.class))) == null)
-                        closeOverlay();
-                } catch (Exception ignored) {
-                }
+            try {
+                long since = Instant.now().toEpochMilli() - last_played.toEpochMilli();
+                boolean anyPlaying = getActiveCurrent(mediaSessionManager.getActiveSessions(
+                        new ComponentName(ctx, NotiService.class))) != null;
+                if (MediaCore.idleClose(since, anyPlaying)) closeOverlay();
+            } catch (Exception ignored) {
             }
-        }, 60 * 1000);
-    }
-
-    public static int getDominantColor(Bitmap bitmap, Context ctx) {
-        Bitmap newBitmap = Bitmap.createScaledBitmap(bitmap, 1, 1, true);
-        final int color = newBitmap.getPixel(0, 0);
-        newBitmap.recycle();
-
-        return 0;
-
-
-
+        }, MediaCore.IDLE_CLOSE_MS);
     }
 
     @Override
@@ -238,14 +195,73 @@ public class MediaSessionPlugin extends BasePlugin {
         return "MediaSessionPlugin";
     }
 
-    private MediaSessionManager.OnActiveSessionsChangedListener listnerForActiveSessions = list -> {
-        list.forEach(x -> {
-            if (callbackMap.get(x.getSessionToken()) != null) return;
+    private final MediaSessionManager.OnActiveSessionsChangedListener listnerForActiveSessions = this::syncSessions;
+
+    /**
+     * Follows the system's list of active players. A player that leaves the list (app
+     * closed or swiped away, session switched off without being destroyed) is dropped;
+     * before, the island kept showing it until the next restart.
+     * Same approach as Smart Island's MediaSessionWatcher (GPL-3.0, Animesh Gupta).
+     */
+    private void syncSessions(List<MediaController> list) {
+        if (mView == null) return; // plugin destroyed
+        if (list == null) list = new ArrayList<>();
+        Set<MediaSession.Token> live = new HashSet<>();
+        for (MediaController c : list) live.add(c.getSessionToken());
+        for (MediaSession.Token t : new ArrayList<>(callbackMap.keySet())) {
+            if (live.contains(t)) continue;
+            MediaController.Callback c = callbackMap.remove(t);
+            if (c instanceof MediaCallback) ((MediaCallback) c).release();
+        }
+        boolean currentGone = mCurrent != null && !live.contains(mCurrent.getSessionToken());
+        for (MediaController x : list) {
+            if (callbackMap.get(x.getSessionToken()) != null) continue;
             MediaCallback c = new MediaCallback(x, this);
             callbackMap.put(x.getSessionToken(), c);
             x.registerCallback(c);
+        }
+        // A newly found player may already have taken over the island.
+        if (currentGone && mCurrent != null && !live.contains(mCurrent.getSessionToken())) {
+            onCurrentGone(list);
+        }
+    }
+
+    /** The active players right now, or null without notification access. */
+    List<MediaController> activeSessions() {
+        if (mediaSessionManager == null || ctx == null) return null;
+        try {
+            return mediaSessionManager.getActiveSessions(new ComponentName(ctx, NotiService.class));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * The player shown in the island went away. Show another one that is still
+     * playing (it used to stay blank or stale until that player changed state),
+     * otherwise close.
+     */
+    void onCurrentGone(List<MediaController> list) {
+        mCurrent = null;
+        MediaCallback next = null;
+        MediaController playing = list != null ? getActiveCurrent(list) : null;
+        if (playing != null) {
+            MediaController.Callback c = callbackMap.get(playing.getSessionToken());
+            if (c instanceof MediaCallback) next = (MediaCallback) c;
+        }
+        if (next == null) {
+            closeOverlay();
+            return;
+        }
+        final MediaCallback show = next;
+        closeOverlay(new CallBack() {
+            @Override
+            public void onFinish() {
+                super.onFinish();
+                show.refresh();
+            }
         });
-    };
+    }
     @Override
     public void onCreate(OverlayService context) {
         ctx = context;
@@ -325,15 +341,13 @@ public class MediaSessionPlugin extends BasePlugin {
         text_info = mView.findViewById(R.id.text_info);
         controls_holder = mView.findViewById(R.id.controls_holder);
 
+        seekBar.setMax(MediaCore.SEEK_MAX);
         pause_play.setOnClickListener(l -> {
             if (mCurrent == null) return;
-            PlaybackState state = mCurrent.getPlaybackState();
-            if (state == null || state.getState() != PlaybackState.STATE_PLAYING) {
+            if (MediaCore.tapPlays(mCurrent.getPlaybackState())) {
                 mCurrent.getTransportControls().play();
-
             } else {
                 mCurrent.getTransportControls().pause();
-
             }
         });
         TextView titleView = mView.findViewById(R.id.title);
@@ -369,9 +383,9 @@ public class MediaSessionPlugin extends BasePlugin {
             public void onStopTrackingTouch(SeekBar seekBar) {
                 seekbar_dragging = false;
                 if (mCurrent == null || mCurrent.getMetadata() == null) return;
-                long total = mCurrent.getMetadata().getLong(MediaMetadata.METADATA_KEY_DURATION);
-                if (total <= 0) return;
-                mCurrent.getTransportControls().seekTo((long) ((float) seekBar.getProgress() / 100 * total));
+                long target = MediaCore.seekTarget(seekBar.getProgress(),
+                        mCurrent.getMetadata().getLong(MediaMetadata.METADATA_KEY_DURATION));
+                if (target >= 0) mCurrent.getTransportControls().seekTo(target);
             }
         });
         visualizer = mView.findViewById(R.id.visualizer);
@@ -431,43 +445,11 @@ public class MediaSessionPlugin extends BasePlugin {
     }
 
     /**
-     * Picks a rich, dark colour from the album art: the average of its most colourful
-     * pixels, darkened so white text and controls stay readable on top.
+     * A rich, dark colour from the album art (the core averages its most colourful
+     * pixels and darkens them so white text stays readable), or null.
      */
     static Integer islandColorFrom(Bitmap art) {
-        try {
-            Bitmap small = Bitmap.createScaledBitmap(art, 24, 24, true);
-            float[] hsv = new float[3];
-            long r = 0, g = 0, b = 0, rAll = 0, gAll = 0, bAll = 0;
-            int n = 0, nAll = 0;
-            for (int yy = 0; yy < small.getHeight(); yy++) {
-                for (int xx = 0; xx < small.getWidth(); xx++) {
-                    int px = small.getPixel(xx, yy);
-                    rAll += Color.red(px);
-                    gAll += Color.green(px);
-                    bAll += Color.blue(px);
-                    nAll++;
-                    Color.colorToHSV(px, hsv);
-                    if (hsv[1] > 0.3f && hsv[2] > 0.25f) {
-                        r += Color.red(px);
-                        g += Color.green(px);
-                        b += Color.blue(px);
-                        n++;
-                    }
-                }
-            }
-            if (small != art) small.recycle();
-            if (nAll == 0) return null;
-            int avg = n >= 8
-                    ? Color.rgb((int) (r / n), (int) (g / n), (int) (b / n))
-                    : Color.rgb((int) (rAll / nAll), (int) (gAll / nAll), (int) (bAll / nAll));
-            Color.colorToHSV(avg, hsv);
-            hsv[1] = Math.min(hsv[1], 0.85f);
-            hsv[2] = Math.max(0.18f, Math.min(hsv[2], 0.40f));
-            return Color.HSVToColor(hsv);
-        } catch (Exception e) {
-            return null;
-        }
+        return MediaCore.albumColor(art);
     }
 
     @Override
@@ -540,7 +522,7 @@ public class MediaSessionPlugin extends BasePlugin {
         if (expanded) return;
         expanded = true;
         DisplayMetrics metrics = ctx.metrics;
-        ctx.animateOverlay(ctx.dpToInt(210), metrics.widthPixels - ctx.dpToInt(15), expanded, OverLayCallBackStart, overLayCallBackEnd, onChange, false);
+        ctx.animateOverlay(ctx.dpToInt(210), ctx.expandedWidth(), expanded, OverLayCallBackStart, overLayCallBackEnd, onChange, false);
         animateChild(true, ctx.dpToInt(76));
 
     }
@@ -591,7 +573,7 @@ public class MediaSessionPlugin extends BasePlugin {
                 mView.setPadding(0, ctx.statusBarHeight, 0, 0);
                 ((RelativeLayout.LayoutParams) coverHolder.getLayoutParams()).leftMargin = ctx.dpToInt(20);
                 if (mCurrent != null && mCurrent.getPlaybackState() != null) {
-                    if (mCurrent.getPlaybackState().getState() == PlaybackState.STATE_PLAYING) {
+                    if (isPlayingLike(mCurrent.getPlaybackState())) {
                         pause_play.setImageDrawable(ctx.getDrawable(R.drawable.pause));
                         pause_play.setImageTintList(ColorStateList.valueOf(ctx.textColor));
                     } else {
@@ -599,6 +581,7 @@ public class MediaSessionPlugin extends BasePlugin {
                         pause_play.setImageTintList(ColorStateList.valueOf(ctx.textColor));
                     }
                 }
+                mHandler.removeCallbacks(r);
                 mHandler.post(r);
                 text_info.setAlpha(1);
                 controls_holder.setAlpha(1);
@@ -640,8 +623,8 @@ public class MediaSessionPlugin extends BasePlugin {
         if (ctx.sharedPreferences.containsKey("ms_enable_touch_expanded")) {
             return ctx.sharedPreferences.getBoolean("ms_enable_touch_expanded", false);
         }
-        return ctx.getSharedPreferences(ctx.getPackageName(), Context.MODE_PRIVATE)
-                .getBoolean("ms_enable_touch_expanded", false);
+        return com.theglitchh.NothingLand.core.SettingsCore.getBool(
+                ctx.getSharedPreferences(ctx.getPackageName(), Context.MODE_PRIVATE), "ms_enable_touch_expanded", false);
     }
 
     /**
@@ -700,7 +683,8 @@ public class MediaSessionPlugin extends BasePlugin {
         s.add(new SettingStruct("Open music app on touch when expanded", "Media Session", SettingStruct.TYPE_TOGGLE) {
             @Override
             public boolean onAttach(Context ctx) {
-                return ctx.getSharedPreferences(ctx.getPackageName(), Context.MODE_PRIVATE).getBoolean("ms_enable_touch_expanded", false);
+                return com.theglitchh.NothingLand.core.SettingsCore.getBool(
+                        ctx.getSharedPreferences(ctx.getPackageName(), Context.MODE_PRIVATE), "ms_enable_touch_expanded", false);
             }
 
             @Override

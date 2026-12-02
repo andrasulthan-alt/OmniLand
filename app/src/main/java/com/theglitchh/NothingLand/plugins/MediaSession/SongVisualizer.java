@@ -42,12 +42,14 @@ public class SongVisualizer extends View {
     public boolean paused;
     private byte[] bytes;
 
+    /** True while the audio output is being captured. */
+    public boolean isCapturing() {
+        return visualizer != null;
+    }
+
     public void setPlayerId(int sessionID) {
         try {
-            if (visualizer != null) {
-                release();
-                visualizer = null;
-            }
+            if (visualizer != null) release();
             visualizer = new Visualizer(sessionID);
             visualizer.setEnabled(false);
             visualizer.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED);
@@ -69,7 +71,9 @@ public class SongVisualizer extends View {
 
             visualizer.setEnabled(true);
         } catch (Exception e) {
-            // do nothing lol
+            // No microphone permission (it is optional) or the audio output is busy:
+            // free what was created and just show the idle dots.
+            release();
         }
     }
 
@@ -82,8 +86,16 @@ public class SongVisualizer extends View {
         //will be null if setPlayer hasn't yet been called
         if (visualizer == null)
             return;
-
-        visualizer.release();
+        try {
+            visualizer.setEnabled(false);
+        } catch (Exception ignored) {
+        }
+        try {
+            visualizer.release();
+        } catch (Exception ignored) {
+        }
+        // Forget it, so a released visualizer is never used or released again.
+        visualizer = null;
         bytes = null;
         invalidate();
     }
@@ -127,6 +139,18 @@ public class SongVisualizer extends View {
     protected void onDraw(Canvas canvas) {
         float density = 3;
 
+        if (bytes == null) {
+            // Paused, or no microphone permission for the visualizer: three still dots
+            // instead of an empty gap next to the cover.
+            if (getWidth() <= 0) return;
+            float barWidth = getWidth() / density;
+            paint.setStrokeWidth(Math.max(1, barWidth - 4));
+            for (int i = 0; i < density; i++) {
+                float barX = (i * barWidth) + (barWidth / 2);
+                canvas.drawLine(barX, getHeight() / 2f, barX, getHeight() / 2f, paint);
+            }
+            return;
+        }
         if (bytes != null) {
             float barWidth = getWidth() / density;
             float div = bytes.length / density;
