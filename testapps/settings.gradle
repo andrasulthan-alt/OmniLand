@@ -1,0 +1,18 @@
+// Stand-in apps for the device test only. A separate build, so the OmniLand release
+// build never compiles or ships them.
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "OmniLandTestApps"
+include ':app'
