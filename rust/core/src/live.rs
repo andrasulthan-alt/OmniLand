@@ -7,7 +7,7 @@
 //! calls.
 //!
 //! Operations (`args` → answer):
-//! - `live.detect` `{package, category, flags, chrono, full_screen, call_type?,
+//! - `live.detect` `{package, category, channel, flags, chrono, full_screen, call_type?,
 //!   has_answer_intent, actions:[label|null], title, text, progress_max,
 //!   indeterminate, prefs:{enabled, calls, timers, progress, nav, hotspot}}` →
 //!   `{type, read_views}`. `type` is "call", "nav", "hotspot", "timer", "progress"
