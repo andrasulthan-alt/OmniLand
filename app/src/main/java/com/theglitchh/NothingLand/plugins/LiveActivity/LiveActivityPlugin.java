@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.os.Bundle;
@@ -24,21 +23,25 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.LiveCore;
+import com.theglitchh.NothingLand.core.Native;
 import com.theglitchh.NothingLand.plugins.BasePlugin;
 import com.theglitchh.NothingLand.services.OverlayService;
 import com.theglitchh.NothingLand.utils.CallBack;
 import com.theglitchh.NothingLand.utils.SettingStruct;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
-import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.HashMap;
 
 /**
  * "Live Activities": shows calls, timers/stopwatches and download/upload progress
  * in the island. NotiService decides which notifications are live activities and
  * sends them here (".LIVE_POSTED") instead of to the normal notification plugin.
- * Priority when several are active: call > timer > progress.
+ * Which one is shown (call > navigation > timer > progress > hotspot) and what it
+ * looks like is decided by the Rust core ("live.refresh", "live.view").
  */
 public class LiveActivityPlugin extends BasePlugin {
 
@@ -55,17 +58,8 @@ public class LiveActivityPlugin extends BasePlugin {
     public static final String PREF_NAV = "live_nav";
     public static final String PREF_HOTSPOT = "live_hotspot";
 
-    // Leading distance such as "In 200 m" / "1.2 km" (navigation parsing after Smart Island, GPL-3.0).
-    private static final Pattern DISTANCE = Pattern.compile("(\\d+(?:[.,]\\d+)?)\\s*(km|m|mi|ft|meters?|miles?)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern DEVICES = Pattern.compile("(\\d+)\\s*(?:device|connected|client)", Pattern.CASE_INSENSITIVE);
-
-    // Nothing style: white for "answer", the one red for "decline / hang up".
-    private static final int WHITE = Color.WHITE;
-    private static final int RED = Color.parseColor("#D71921");
-    private static final long ANIMATION_MS = 850;
-
     private static class Item {
-        String type, pkg, title, text, subText;
+        String type, pkg, key, title, appLabel, text, subText, timeText;
         int id;
         long when;
         boolean chrono, countdown, incoming, indeterminate;
@@ -75,12 +69,9 @@ public class LiveActivityPlugin extends BasePlugin {
         ArrayList<PendingIntent> actionIntents = new ArrayList<>();
         Icon smallIcon, largeIcon;
 
-        int priority() {
-            if (TYPE_CALL.equals(type)) return 0;
-            if (TYPE_NAV.equals(type)) return 1;
-            if (TYPE_TIMER.equals(type)) return 2;
-            if (TYPE_PROGRESS.equals(type)) return 3;
-            return 4;
+        /** What "live.refresh" needs to pick the shown activity. */
+        JSONObject state() {
+            return Native.obj("type", type, "incoming", incoming);
         }
     }
 
@@ -88,6 +79,10 @@ public class LiveActivityPlugin extends BasePlugin {
     private Handler handler;
     private final ArrayList<Item> items = new ArrayList<>();
     private Item current;
+    /** How the current activity was last drawn (null until drawn, or without the core). */
+    private LiveCore.View shown;
+    /** App names by package, so updates many times a second don't ask the system each time. */
+    private final HashMap<String, String> labels = new HashMap<>();
     private View mView;
     private boolean expanded = false;
     private boolean queued = false;
@@ -114,7 +109,7 @@ public class LiveActivityPlugin extends BasePlugin {
                 } else if (action.equals(ctx.getPackageName() + ".NOTIFICATION_REMOVED")
                         || action.equals(ctx.getPackageName() + ".NOTIFICATION_POSTED")) {
                     // Removed, or turned into a normal notification (e.g. "Download complete").
-                    removeItem(extras.getString("package_name"), extras.getInt("id"));
+                    removeItem(extras.getString("key"), extras.getString("package_name"), extras.getInt("id"));
                 }
             } catch (Exception e) {
                 Log.w("LiveActivityPlugin", "Could not handle " + action, e);
@@ -143,6 +138,7 @@ public class LiveActivityPlugin extends BasePlugin {
         if (handler != null) handler.removeCallbacksAndMessages(null);
         items.clear();
         current = null;
+        shown = null;
         queued = false;
         expanded = false;
         mView = null;
@@ -156,7 +152,10 @@ public class LiveActivityPlugin extends BasePlugin {
         item.type = e.getString("live_type", TYPE_PROGRESS);
         item.pkg = e.getString("package_name", "");
         item.id = e.getInt("id");
+        item.key = e.getString("key");
         item.title = e.getString("title", "");
+        item.timeText = e.getString("time_text", "");
+        item.appLabel = appLabel(item.pkg);
         item.text = e.getString("body", "");
         item.subText = e.getString("subtext", "");
         item.when = e.getLong("when", System.currentTimeMillis());
@@ -176,75 +175,99 @@ public class LiveActivityPlugin extends BasePlugin {
             item.actionIntents = intents;
         }
 
-        for (int i = 0; i < items.size(); i++) {
-            Item old = items.get(i);
-            if (old.id == item.id && old.pkg.equals(item.pkg)) {
-                items.remove(i);
-                break;
-            }
-        }
+        int i = indexOf(item.key, item.pkg, item.id);
+        if (i >= 0) items.remove(i);
         items.add(0, item);
         refresh();
     }
 
-    private void removeItem(String pkg, int id) {
-        boolean changed = false;
-        for (int i = 0; i < items.size(); i++) {
-            Item it = items.get(i);
-            if (it.id == id && (pkg == null || it.pkg.equals(pkg))) {
-                items.remove(i);
-                changed = true;
-                break;
-            }
+    private String appLabel(String pkg) {
+        String label = labels.get(pkg);
+        if (label != null) return label;
+        try {
+            label = ctx.getPackageManager().getApplicationLabel(
+                    ctx.getPackageManager().getApplicationInfo(pkg, 0)).toString();
+        } catch (Exception ignored) {
+            label = "";
         }
-        if (changed) refresh();
+        labels.put(pkg, label);
+        return label;
     }
 
-    private Item pickCurrent() {
-        Item best = null;
-        for (Item it : items) {
-            if (best == null || it.priority() < best.priority()) best = it;
+    /** Same notification: by its unique key (ids clash, e.g. a WhatsApp call and a message). */
+    private int indexOf(String key, String pkg, int id) {
+        // Every notification in the phone passes here: skip the core when there is nothing.
+        if (items.isEmpty()) return -1;
+        JSONArray list = new JSONArray();
+        for (Item it : items) list.put(LiveCore.item(it.key, it.pkg, it.id));
+        int i = LiveCore.find(key, pkg, id, list);
+        if (i >= 0 || Native.available()) return i;
+        // Core unavailable: by key only.
+        for (int j = 0; j < items.size(); j++) {
+            if (key != null && key.equals(items.get(j).key)) return j;
         }
-        return best;
+        return -1;
+    }
+
+    private void removeItem(String key, String pkg, int id) {
+        int i = indexOf(key, pkg, id);
+        if (i < 0) return;
+        items.remove(i);
+        refresh();
     }
 
     private void refresh() {
-        Item next = pickCurrent();
-        if (next == null) {
-            current = null;
-            if (!queued) return;
-            if (expanded) {
+        JSONArray list = new JSONArray();
+        for (Item it : items) list.put(it.state());
+        LiveCore.Refresh r = LiveCore.refresh(list, current == null ? null : current.state(),
+                queued, expanded, mView != null);
+        if (r == null) {
+            // Core unavailable: show the newest, without the call extras.
+            current = items.isEmpty() ? null : items.get(0);
+            if (current == null) {
+                dequeueIfEmpty();
+                return;
+            }
+            if (!queued) {
+                queued = true;
+                ctx.enqueue(this);
+            }
+            updateViews();
+            return;
+        }
+        current = r.current >= 0 && r.current < items.size() ? items.get(r.current) : null;
+        if (current == null) {
+            shown = null;
+            if (!r.dequeue) return;
+            if (r.collapse) {
                 collapse();
-                handler.postDelayed(this::dequeueIfEmpty, ANIMATION_MS);
+                handler.postDelayed(this::dequeueIfEmpty, r.dequeueDelayMs);
             } else {
                 dequeueIfEmpty();
             }
             return;
         }
-        boolean wasIncoming = current != null && TYPE_CALL.equals(current.type) && current.incoming;
-        current = next;
-        boolean isIncoming = TYPE_CALL.equals(current.type) && current.incoming;
-        if (!queued) {
+        if (r.enqueue) {
             queued = true;
             ctx.enqueue(this);
-        } else if (isIncoming && !wasIncoming) {
+        } else if (r.promote) {
             // An incoming call always takes over the island, even if music was put in front.
             ctx.promote(this);
         }
         updateViews();
         ctx.refreshBubble();
-        if (isIncoming && !expanded && mView != null) {
+        if (r.expand) {
             onExpand();
-        } else if (wasIncoming && !isIncoming && expanded) {
+        } else if (r.collapse) {
             // Call was answered: go back to the small island with the call timer.
             collapse();
-        } else if (expanded) {
+        } else if (r.resize) {
             resizeExpanded();
         }
     }
 
     private void dequeueIfEmpty() {
-        if (pickCurrent() != null || !queued) return;
+        if (!items.isEmpty() || !queued) return;
         queued = false;
         ctx.dequeue(this);
     }
@@ -265,7 +288,12 @@ public class LiveActivityPlugin extends BasePlugin {
     @Override
     public void onBindComplete() {
         updateViews();
-        if (current != null && TYPE_CALL.equals(current.type) && current.incoming) onExpand();
+        if (current != null && sticky()) onExpand();
+    }
+
+    /** A ringing call stays expanded until it's answered or declined. */
+    private boolean sticky() {
+        return shown != null && shown.sticky;
     }
 
     @Override
@@ -303,7 +331,6 @@ public class LiveActivityPlugin extends BasePlugin {
         TextView text = mView.findViewById(R.id.live_text);
         ProgressBar bar = mView.findViewById(R.id.live_progress);
 
-        // Small island icon: the notification's own small icon, tinted like the island text.
         Drawable small = null;
         try {
             if (it.smallIcon != null) small = it.smallIcon.loadDrawable(ctx);
@@ -315,42 +342,42 @@ public class LiveActivityPlugin extends BasePlugin {
             if (it.largeIcon != null) large = it.largeIcon.loadDrawable(ctx);
         } catch (Exception ignored) {
         }
-        if (TYPE_NAV.equals(it.type) && large != null) {
-            // Navigation: the maneuver arrow is the important icon.
-            icon.setImageDrawable(large);
-            icon.setImageTintList(null);
-            panelIcon.setImageDrawable(large);
-        } else {
-            if (small != null) {
-                icon.setImageDrawable(small);
-                icon.setImageTintList(ColorStateList.valueOf(color));
-            } else {
-                icon.setImageDrawable(app);
-                icon.setImageTintList(null);
-            }
-            panelIcon.setImageDrawable(app != null ? app : small);
+
+        JSONArray actions = new JSONArray();
+        for (String t : it.actionTitles) actions.put(t);
+        long now = System.currentTimeMillis();
+        LiveCore.View v = LiveCore.view(Native.obj("type", it.type, "title", it.title, "app_label", it.appLabel,
+                "text", it.text, "subtext", it.subText, "time_text", it.timeText, "chrono", it.chrono,
+                "countdown", it.countdown, "incoming", it.incoming, "when", it.when, "now", now,
+                "elapsed", SystemClock.elapsedRealtime(), "progress", it.progress, "progress_max", it.max,
+                "indeterminate", it.indeterminate, "actions", actions,
+                "has_small", small != null, "has_large", large != null, "has_app", app != null));
+        shown = v;
+        if (v == null) {
+            // Core unavailable: just the title.
+            title.setText(it.title);
+            shortText.setText(it.title);
+            return;
         }
 
-        title.setText(it.title);
+        icon.setImageDrawable("large".equals(v.icon) ? large : "small".equals(v.icon) ? small : app);
+        icon.setImageTintList(v.iconTint ? ColorStateList.valueOf(color) : null);
+        panelIcon.setImageDrawable("large".equals(v.panelIcon) ? large : "app".equals(v.panelIcon) ? app : small);
+
+        title.setText(v.title);
         title.setTextColor(color);
-        String body = it.text == null ? "" : it.text;
-        if (it.subText != null && !it.subText.isEmpty()) {
-            body = body.isEmpty() ? it.subText : body + "\n" + it.subText;
-        }
-        text.setText(body);
+        text.setText(v.body);
         text.setTextColor(color);
-        text.setVisibility(body.isEmpty() ? View.GONE : View.VISIBLE);
+        text.setVisibility(v.body.isEmpty() ? View.GONE : View.VISIBLE);
         shortText.setTextColor(color);
         chrono.setTextColor(color);
         panelChrono.setTextColor(color);
 
         // Live time for ongoing calls, timers and stopwatches.
-        boolean showTime = it.chrono && !(TYPE_CALL.equals(it.type) && it.incoming);
-        if (showTime) {
-            long base = SystemClock.elapsedRealtime() + (it.when - System.currentTimeMillis());
+        if (v.showTime) {
             for (Chronometer c : new Chronometer[]{chrono, panelChrono}) {
-                c.setCountDown(it.countdown);
-                c.setBase(base);
+                c.setCountDown(v.countdown);
+                c.setBase(v.base);
                 c.setVisibility(View.VISIBLE);
                 c.start();
             }
@@ -361,16 +388,16 @@ public class LiveActivityPlugin extends BasePlugin {
             chrono.setVisibility(View.GONE);
             panelChrono.setVisibility(View.GONE);
             shortText.setVisibility(View.VISIBLE);
-            shortText.setText(shortLabel(it));
+            shortText.setText(v.shortText);
         }
 
         // Progress bar for downloads/uploads.
-        if (TYPE_PROGRESS.equals(it.type)) {
+        if (v.progressVisible) {
             bar.setVisibility(View.VISIBLE);
-            bar.setIndeterminate(it.indeterminate || it.max <= 0);
-            if (it.max > 0) {
-                bar.setMax(it.max);
-                bar.setProgress(it.progress);
+            bar.setIndeterminate(v.progressIndeterminate);
+            if (v.progressMax > 0) {
+                bar.setMax(v.progressMax);
+                bar.setProgress(v.progressValue);
             }
             bar.setProgressTintList(ColorStateList.valueOf(color));
             bar.setIndeterminateTintList(ColorStateList.valueOf(color));
@@ -378,58 +405,25 @@ public class LiveActivityPlugin extends BasePlugin {
             bar.setVisibility(View.GONE);
         }
 
-        updateActions();
-    }
-
-    private String shortLabel(Item it) {
-        if (TYPE_PROGRESS.equals(it.type)) {
-            if (it.indeterminate || it.max <= 0) return "•••";
-            return String.format(Locale.US, "%d%%", Math.round(100f * it.progress / it.max));
-        }
-        if (TYPE_CALL.equals(it.type)) return it.title;
-        if (TYPE_NAV.equals(it.type)) {
-            Matcher m = DISTANCE.matcher(it.title == null ? "" : it.title);
-            if (m.find()) return m.group(0);
-            return it.title;
-        }
-        if (TYPE_HOTSPOT.equals(it.type)) {
-            Matcher m = DEVICES.matcher((it.title == null ? "" : it.title) + " " + (it.text == null ? "" : it.text));
-            if (m.find()) return m.group(1) + ("1".equals(m.group(1)) ? " device" : " devices");
-            return "On";
-        }
-        // Timer from an app that doesn't expose a live clock: show its own text.
-        return it.text != null && !it.text.isEmpty() ? it.text : it.title;
-    }
-
-    /** Buttons: answer/decline for incoming calls, hang up for ongoing calls. */
-    private void updateActions() {
-        if (mView == null || current == null) return;
+        // Buttons: answer/decline for incoming calls, hang up for ongoing calls.
         View holder = mView.findViewById(R.id.live_actions);
         Button b1 = mView.findViewById(R.id.live_action_1);
         Button b2 = mView.findViewById(R.id.live_action_2);
-        int count = TYPE_CALL.equals(current.type) ? Math.min(2, current.actionTitles.size()) : 0;
-        holder.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
-        styleButton(b1, count > 0 ? current.actionTitles.get(0) : null);
-        styleButton(b2, count > 1 ? current.actionTitles.get(1) : null);
+        holder.setVisibility(v.buttons.isEmpty() ? View.GONE : View.VISIBLE);
+        styleButton(b1, v.buttons.size() > 0 ? v.buttons.get(0) : null);
+        styleButton(b2, v.buttons.size() > 1 ? v.buttons.get(1) : null);
     }
 
-    private void styleButton(Button b, String label) {
-        if (label == null) {
+    private void styleButton(Button b, LiveCore.ViewButton spec) {
+        if (spec == null) {
             b.setVisibility(View.GONE);
             return;
         }
         b.setVisibility(View.VISIBLE);
-        b.setText(label.toUpperCase(Locale.ROOT));
-        boolean positive = isPositive(label);
-        b.setBackgroundTintList(ColorStateList.valueOf(positive ? WHITE : RED));
-        b.setTextColor(positive ? Color.BLACK : Color.WHITE);
+        b.setText(spec.text);
+        b.setBackgroundTintList(ColorStateList.valueOf(spec.bg));
+        b.setTextColor(spec.fg);
         b.setLetterSpacing(0.08f);
-    }
-
-    private static boolean isPositive(String label) {
-        String l = label.toLowerCase(Locale.ROOT);
-        return l.contains("answer") || l.contains("accept") || l.contains("jawab")
-                || l.contains("terima") || l.contains("angkat");
     }
 
     private void runAction(int index) {
@@ -444,11 +438,7 @@ public class LiveActivityPlugin extends BasePlugin {
     // ---------------------------------------------------------------- expand / collapse
 
     private int expandedHeight() {
-        int h = ctx.statusBarHeight + ctx.dpToInt(84);
-        if (current != null && TYPE_PROGRESS.equals(current.type)) h += ctx.dpToInt(24);
-        if (current != null && current.subText != null && !current.subText.isEmpty()) h += ctx.dpToInt(20);
-        if (current != null && TYPE_CALL.equals(current.type) && !current.actionTitles.isEmpty()) h += ctx.dpToInt(60);
-        return h;
+        return ctx.statusBarHeight + ctx.dpToInt(shown != null ? shown.panelDp : 84);
     }
 
     private final CallBack startCallBack = new CallBack() {
@@ -490,13 +480,21 @@ public class LiveActivityPlugin extends BasePlugin {
     public void onExpand() {
         if (expanded || mView == null || current == null) return;
         expanded = true;
-        ctx.animateOverlay(expandedHeight(), ctx.metrics.widthPixels - ctx.dpToInt(15), true,
+        lastExpandedHeight = expandedHeight();
+        ctx.animateOverlay(lastExpandedHeight, ctx.expandedWidth(), true,
                 startCallBack, endCallBack, false);
     }
 
+    private int lastExpandedHeight = -1;
+
     private void resizeExpanded() {
         if (!expanded || mView == null) return;
-        ctx.animateOverlay(expandedHeight(), ctx.metrics.widthPixels - ctx.dpToInt(15), true,
+        // Downloads and timers update many times a second: only re-animate when the
+        // panel really needs another size, or the expanded island keeps jumping.
+        int h = expandedHeight();
+        if (h == lastExpandedHeight) return;
+        lastExpandedHeight = h;
+        ctx.animateOverlay(h, ctx.expandedWidth(), true,
                 new CallBack(), new CallBack(), true);
     }
 
@@ -510,14 +508,14 @@ public class LiveActivityPlugin extends BasePlugin {
     @Override
     public void onCollapse() {
         // Keep an incoming call open until it's answered or declined.
-        if (current != null && TYPE_CALL.equals(current.type) && current.incoming) return;
+        if (current != null && sticky()) return;
         collapse();
     }
 
     @Override
     public void onClick() {
         if (current == null) return;
-        if (!expanded && TYPE_CALL.equals(current.type) && current.incoming) {
+        if (!expanded && sticky()) {
             onExpand();
             return;
         }
