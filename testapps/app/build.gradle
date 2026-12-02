@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+}
+
+// One small app, built once per flavor under the package name of a real app. OmniLand
+// treats some apps specially by package name (Samsung Clock, WhatsApp, ...), so the
+// device test installs these on an emulator to see what the island does with them.
+// Only for emulators: they are debug-signed and never published.
+android {
+    compileSdk 33
+    defaultConfig {
+        minSdk 28
+        targetSdk 33
+        versionCode 1
+        versionName "1.0"
+    }
+    flavorDimensions "app"
+    productFlavors {
+        spotify {
+            dimension "app"
+            applicationId "com.spotify.music"
+            manifestPlaceholders = [appLabel: "Spotify"]
+        }
+        ytmusic {
+            dimension "app"
+            applicationId "com.google.android.apps.youtube.music"
+            manifestPlaceholders = [appLabel: "YouTube Music"]
+        }
+        whatsapp {
+            dimension "app"
+            applicationId "com.whatsapp"
+            manifestPlaceholders = [appLabel: "WhatsApp"]
+        }
+        telegram {
+            dimension "app"
+            applicationId "org.telegram.messenger"
+            manifestPlaceholders = [appLabel: "Telegram"]
+        }
+        samsungclock {
+            dimension "app"
+            applicationId "com.sec.android.app.clockpackage"
+            manifestPlaceholders = [appLabel: "Clock"]
+        }
+        samsungphone {
+            dimension "app"
+            applicationId "com.samsung.android.incallui"
+            manifestPlaceholders = [appLabel: "Call"]
+        }
+        // Watches the flashlight so the test can tell whether the island switched it.
+        probe {
+            dimension "app"
+            applicationId "io.github.andrasulthan_alt.omniland.probe"
+            manifestPlaceholders = [appLabel: "OmniLand probe"]
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    lintOptions {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
