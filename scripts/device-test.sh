@@ -871,8 +871,12 @@ clear_leftovers() {
     done
 }
 
-# Back to an empty island on the home screen before each check.
+# Back to an empty island on the home screen before each check. Awake and unlocked
+# first: if Android itself restarted (it happens on the 16 KB emulator image), the
+# phone comes back on the lock screen, where the island is hidden on purpose.
 settle() {
+    key KEYCODE_WAKEUP
+    sh_ wm dismiss-keyguard >/dev/null 2>&1 || true
     key KEYCODE_HOME
     if ! island_wait idle "$IDLE_W" "$IDLE_H" 6 settle; then
         clear_leftovers
@@ -1158,6 +1162,9 @@ elif [ -n "$PID_SYSTEM" ] && [ -n "$PID_SYSTEM_END" ] && [ "$PID_SYSTEM_END" != 
     # The whole Android runtime restarted (a system crash, not OmniLand's): what counts
     # then is that the island came back by itself.
     sys_crash=$(since 0 | grep -m1 -E "F DEBUG +: pid: ${PID_SYSTEM}, .*system_server" | sed 's/.*F DEBUG *: //')
+    key KEYCODE_WAKEUP
+    sh_ wm dismiss-keyguard >/dev/null 2>&1 || true
+    key KEYCODE_HOME
     if island_wait shown 0 0 20 after-system-restart; then
         pass 1e "island process survived the whole run" "Android itself restarted (system_server ${PID_SYSTEM} -> ${PID_SYSTEM_END}${sys_crash:+, $sys_crash}); the island came back by itself: $(island_desc)"
     else
