@@ -1,0 +1,15 @@
+[package]
+name = "omniland-android"
+description = "JNI bridge that exposes omniland-core to the Android app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "omniland"
+crate-type = ["cdylib"]
+
+[dependencies]
+omniland-core = { path = "../core" }
+jni = { version = "0.21", default-features = false }
