@@ -21,10 +21,12 @@ android {
             applicationId "com.spotify.music"
             manifestPlaceholders = [appLabel: "Spotify"]
         }
-        ytmusic {
+        // Sends its album art as a HARDWARE bitmap. (YouTube Music would be the obvious
+        // pick, but emulator images ship the real one.)
+        deezer {
             dimension "app"
-            applicationId "com.google.android.apps.youtube.music"
-            manifestPlaceholders = [appLabel: "YouTube Music"]
+            applicationId "deezer.android.app"
+            manifestPlaceholders = [appLabel: "Deezer"]
         }
         whatsapp {
             dimension "app"
