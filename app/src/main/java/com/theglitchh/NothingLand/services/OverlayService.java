@@ -227,6 +227,44 @@ public class OverlayService extends AccessibilityService {
                 sharedPreferences.getBoolean("enable_on_lockscreen", false));
         screenLocked = lock.screenLocked;
         if (lock.apply) applyIslandVisibility();
+        if (LayoutCore.SCREEN_OFF.equals(event)) {
+            mHandler.removeCallbacks(unlockWatch);
+        } else if (LayoutCore.SCREEN_ON.equals(event) || LayoutCore.USER_PRESENT.equals(event)) {
+            watchUnlock();
+        }
+    }
+
+    /** Hidden only because of the lock screen (not landscape or a screenshot). */
+    private boolean hiddenByLock() {
+        return mView != null && !sharedPreferences.getBoolean("enable_on_lockscreen", false)
+                && (screenLocked || isKeyguardLocked());
+    }
+
+    /**
+     * The unlock broadcast can arrive while the keyguard still reports itself locked
+     * (seen on Android 15 and 16), and no window change may follow. While the screen is
+     * on and the island is hidden by the lock, re-check twice a second until it can show.
+     */
+    private final Runnable unlockWatch = new Runnable() {
+        @Override
+        public void run() {
+            if (mView == null) return;
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) return; // SCREEN_ON starts it again
+            onLockEvent(LayoutCore.WINDOW, true, false);
+            boolean hidden = mView.getVisibility() != View.VISIBLE;
+            if (hidden == shouldShow()) applyIslandVisibility();
+            if (hiddenByLock()) mHandler.postDelayed(this, 500);
+        }
+    };
+
+    private void watchUnlock() {
+        mHandler.removeCallbacks(unlockWatch);
+        if (hiddenByLock()) {
+            mHandler.postDelayed(unlockWatch, 500);
+        } else if (mView != null && mView.getVisibility() != View.VISIBLE && shouldShow()) {
+            applyIslandVisibility();
+        }
     }
 
     @Override
@@ -1488,6 +1526,7 @@ public class OverlayService extends AccessibilityService {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        mHandler.removeCallbacks(unlockWatch);
         Broadcasts.unregister(this, broadcastReceiver);
         removeBubble();
         try {
