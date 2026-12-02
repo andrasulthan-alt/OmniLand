@@ -40,7 +40,8 @@ BEGIN { reset() }
         c = substr($0, p + length("package=" pkg), 1)
         if (c == " " || c == "") mine = 1
     }
-    if (index($0, "ty=ACCESSIBILITY_OVERLAY")) ovl = 1
+    # Some versions print the type by name, others as its number (2032).
+    if (index($0, "ty=ACCESSIBILITY_OVERLAY") || match($0, /ty=2032([^0-9]|$)/)) ovl = 1
     if (index($0, "WATCH_OUTSIDE_TOUCH")) island = 1
     if (match($0, /mViewVisibility=0x[0-9a-fA-F]+/)) vis = substr($0, RSTART + 16, RLENGTH - 16)
     if (match($0, /isVisible=(true|false)/)) isvis = substr($0, RSTART + 10, RLENGTH - 10)
