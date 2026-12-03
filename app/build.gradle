@@ -13,6 +13,9 @@ android {
         targetSdk 33
         versionCode 16
         versionName "1.0.2"
+        // OmniLand's own text is English; keep English and Indonesian of the libraries'
+        // strings and drop their other ~80 languages (most of resources.arsc).
+        resourceConfigurations += ["en", "in"]
         // Repo the in-app update checker looks at for new releases.
         buildConfigField "String", "UPDATE_REPO", "\"andrasulthan-alt/OmniLand\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
