@@ -19,8 +19,13 @@ import android.widget.RemoteViews;
  *   music / music_stop       a playing media session (MusicService)
  *   message                  a chat message (MessagingStyle), optionally a group
  *   call                     a ringing VoIP call like WhatsApp's (Decline / Answer)
- *   ongoing_call             a call in progress like Samsung's (Speaker / Mute / End call)
- *   timer                    a running countdown drawn in a custom view, like Samsung Clock
+ *   ongoing_call             a call in progress like Samsung's (Speaker / Mute / End call);
+ *                            extras: no_category (as some makers' dialers post it),
+ *                            speaker / mute / end (button labels)
+ *   timer                    a running countdown drawn in a custom view, like Samsung Clock;
+ *                            extras: ongoing (default true), standard (a standard
+ *                            chronometer instead of the custom view), channel,
+ *                            pause / second (button labels)
  *   probe                    start watching the flashlight (ProbeService)
  *   clear                    remove this app's notifications
  *
@@ -150,36 +155,53 @@ public class Fake extends Activity {
 
     /** Call in progress: ongoing, counting up from when it started. */
     private Notification ongoingCall(Intent in) {
-        return new Notification.Builder(this, CHANNEL_QUIET)
+        Notification.Builder b = new Notification.Builder(this, CHANNEL_QUIET)
                 .setSmallIcon(android.R.drawable.sym_call_outgoing)
                 .setContentTitle(extra(in, "caller", "Mom"))
-                .setContentText("Ongoing call")
-                .setCategory(Notification.CATEGORY_CALL)
+                .setContentText(extra(in, "text", "Ongoing call"))
                 .setOngoing(true)
                 .setUsesChronometer(true)
                 .setWhen(System.currentTimeMillis() - 5_000)
                 .setContentIntent(open(5))
-                .addAction(new Notification.Action.Builder(null, "Speaker", button("Speaker", 6)).build())
-                .addAction(new Notification.Action.Builder(null, "Mute", button("Mute", 7)).build())
-                .addAction(new Notification.Action.Builder(null, "End call", button("End call", 8)).build())
-                .build();
+                .addAction(new Notification.Action.Builder(null, extra(in, "speaker", "Speaker"), button("Speaker", 6)).build())
+                .addAction(new Notification.Action.Builder(null, extra(in, "mute", "Mute"), button("Mute", 7)).build())
+                .addAction(new Notification.Action.Builder(null, extra(in, "end", "End call"), button("End call", 8)).build());
+        if (!in.getBooleanExtra("no_category", false)) b.setCategory(Notification.CATEGORY_CALL);
+        return b.build();
     }
 
     /** Countdown drawn in a custom view, with the standard "when" left at now. */
     private Notification timer(Intent in) {
         int seconds = in.getIntExtra("seconds", 300);
-        RemoteViews view = new RemoteViews(getPackageName(), R.layout.timer_view);
-        view.setChronometer(R.id.timer_chrono, SystemClock.elapsedRealtime() + seconds * 1000L, null, true);
-        view.setChronometerCountDown(R.id.timer_chrono, true);
-        return new Notification.Builder(this, CHANNEL_QUIET)
+        String channel = CHANNEL_QUIET;
+        String name = in.getStringExtra("channel");
+        if (name != null && !name.isEmpty()) {
+            // A channel named like the clock app's own ("Timers"), which OmniLand reads.
+            channel = "fake_" + name.toLowerCase().replace(' ', '_');
+            getSystemService(NotificationManager.class).createNotificationChannel(
+                    new NotificationChannel(channel, name.replace('_', ' '), NotificationManager.IMPORTANCE_LOW));
+        }
+        Notification.Builder b = new Notification.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setCustomContentView(view)
-                .setStyle(new Notification.DecoratedCustomViewStyle())
-                .setOngoing(true)
-                .setShowWhen(false)
+                .setOngoing(in.getBooleanExtra("ongoing", true))
                 .setContentIntent(open(9))
-                .addAction(new Notification.Action.Builder(null, "Pause", button("Pause", 10)).build())
-                .addAction(new Notification.Action.Builder(null, "Cancel", button("Cancel", 11)).build())
-                .build();
+                .addAction(new Notification.Action.Builder(null, extra(in, "pause", "Pause"), button("Pause", 10)).build())
+                .addAction(new Notification.Action.Builder(null, extra(in, "second", "Cancel"), button("Cancel", 11)).build());
+        if (in.getBooleanExtra("standard", false)) {
+            // The standard fields: a counting-down chronometer ending at "when".
+            b.setContentTitle(extra(in, "title", "Timer"))
+                    .setWhen(System.currentTimeMillis() + seconds * 1000L)
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+                    .setChronometerCountDown(true);
+        } else {
+            RemoteViews view = new RemoteViews(getPackageName(), R.layout.timer_view);
+            view.setChronometer(R.id.timer_chrono, SystemClock.elapsedRealtime() + seconds * 1000L, null, true);
+            view.setChronometerCountDown(R.id.timer_chrono, true);
+            b.setCustomContentView(view)
+                    .setStyle(new Notification.DecoratedCustomViewStyle())
+                    .setShowWhen(false);
+        }
+        return b.build();
     }
 }
