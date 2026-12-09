@@ -3,7 +3,7 @@ plugins {
 }
 
 // One small app, built once per flavor under the package name of a real app. OmniLand
-// treats some apps specially by package name (Samsung Clock, WhatsApp, ...), so the
+// treats some apps specially by package name (clock apps, phone apps, WhatsApp, ...), so the
 // device test installs these on an emulator to see what the island does with them.
 // Only for emulators: they are debug-signed and never published.
 android {
@@ -47,6 +47,23 @@ android {
             dimension "app"
             applicationId "com.samsung.android.incallui"
             manifestPlaceholders = [appLabel: "Call"]
+        }
+        // Other phone makers: Xiaomi's dialer posts a call in progress without the
+        // "call" category; OPPO's and vivo's clock apps post running timers.
+        xiaomiphone {
+            dimension "app"
+            applicationId "com.android.incallui"
+            manifestPlaceholders = [appLabel: "Phone"]
+        }
+        oppoclock {
+            dimension "app"
+            applicationId "com.coloros.alarmclock"
+            manifestPlaceholders = [appLabel: "Clock"]
+        }
+        vivoclock {
+            dimension "app"
+            applicationId "com.android.BBKClock"
+            manifestPlaceholders = [appLabel: "Clock"]
         }
         // Watches the flashlight so the test can tell whether the island switched it.
         probe {
