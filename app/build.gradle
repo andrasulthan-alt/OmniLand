@@ -11,8 +11,8 @@ android {
         applicationId "io.github.andrasulthan_alt.omniland"
         minSdk 26
         targetSdk 33
-        versionCode 16
-        versionName "1.0.2"
+        versionCode 17
+        versionName "1.0.3"
         // OmniLand's own text is English; keep English and Indonesian of the libraries'
         // strings and drop their other ~80 languages (most of resources.arsc).
         resourceConfigurations += ["en", "in"]
