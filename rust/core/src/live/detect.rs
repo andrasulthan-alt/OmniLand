@@ -13,18 +13,63 @@ pub const TYPE_HOTSPOT: &str = "hotspot";
 /// `Notification.FLAG_ONGOING_EVENT`.
 pub const FLAG_ONGOING_EVENT: i64 = 0x2;
 
-/// Clock apps whose ongoing notifications are timers/stopwatches.
+/// Clock apps whose ongoing notifications are timers/stopwatches. Any other package
+/// with "clock" in its name counts too (see [`is_clock_app`]), so this list is for
+/// the ones whose name doesn't say so.
 pub const CLOCK_APPS: &[&str] = &[
     "com.sec.android.app.clockpackage", // Samsung
-    "com.google.android.deskclock",     // Google
-    "com.android.deskclock",            // AOSP and many others
-    "com.coloros.alarmclock",           // OPPO / OnePlus
-    "com.oneplus.deskclock",
+    "com.google.android.deskclock",     // Google (Pixel, Nothing, Motorola, Pixel-based ROMs)
+    "com.android.deskclock",            // AOSP, LineageOS, Xiaomi, Huawei and many others
+    "com.coloros.alarmclock",           // OPPO, realme, OnePlus (ColorOS / OxygenOS 12+)
+    "com.oneplus.deskclock",            // older OnePlus
     "com.huawei.deskclock",
-    "com.android.BBKClock", // vivo
-    "com.miui.clock",       // Xiaomi
+    "com.hihonor.deskclock",      // Honor
+    "com.android.BBKClock",       // vivo, iQOO
+    "com.miui.clock",             // Xiaomi, Redmi, POCO
+    "com.transsion.deskclock",    // Infinix, Tecno, itel
+    "com.asus.deskclock",         // ASUS
+    "com.lge.clock",              // LG
+    "com.htc.android.worldclock", // HTC
+    "com.sonyericsson.organizer", // Sony
+    "com.zte.deskclock",          // ZTE, nubia
+    "com.lenovo.deskclock",       // Lenovo
     "com.nothing.deskclock",
+    "com.best.deskclock",          // Clock by BlackyHawky
+    "org.fossify.clock",           // Fossify Clock
+    "com.simplemobiletools.clock", // Simple Clock
 ];
+
+/// A clock app: one of [`CLOCK_APPS`] or any package with "clock" in its name
+/// (deskclock, alarmclock, BBKClock, worldclock, ...).
+pub fn is_clock_app(pkg: &str) -> bool {
+    CLOCK_APPS.contains(&pkg) || pkg.to_ascii_lowercase().contains("clock")
+}
+
+/// Phone apps that show calls. Most post calls with the "call" category, but some
+/// phone makers' own dialers (older Xiaomi, OPPO, vivo, Huawei builds) post a call
+/// in progress as a plain ongoing notification. Any package with "incallui" or
+/// "dialer" in its name counts too (see [`is_phone_app`]).
+pub const PHONE_APPS: &[&str] = &[
+    "com.android.phone",
+    "com.android.server.telecom",
+    "com.android.contacts", // Huawei, Honor, ASUS show calls from Contacts
+    "com.asus.contacts",
+    "com.samsung.android.incallui",
+    "com.google.android.dialer",
+    "com.android.dialer",
+    "com.android.incallui", // Xiaomi, vivo, Transsion and others
+    "com.oplus.incallui",
+    "com.coloros.incallui",
+    "com.huawei.incallui",
+    "com.hihonor.incallui",
+    "com.oneplus.dialer",
+    "com.transsion.dialer",
+];
+
+pub fn is_phone_app(pkg: &str) -> bool {
+    let l = pkg.to_ascii_lowercase();
+    PHONE_APPS.contains(&pkg) || l.contains("incallui") || l.contains("dialer")
+}
 
 /// Navigation apps (list after Smart Island, GPL-3.0).
 pub const NAV_APPS: &[&str] = &[
@@ -52,7 +97,11 @@ pub const SYSTEM_APPS: &[&str] = &[
     "com.android.systemui",
     "com.android.settings",
     "com.android.networkstack.tethering",
+    "com.google.android.networkstack.tethering",
+    "com.android.networkstack.tethering.inprocess",
+    "com.google.android.networkstack.tethering.inprocess",
     "com.samsung.android.net.wifi.wifiguider",
+    "com.miui.securitycenter", // Xiaomi
     "android",
 ];
 
@@ -110,10 +159,19 @@ pub fn detect(a: &Value) -> Option<&'static str> {
             return allow("calls", TYPE_CALL);
         }
     }
+    if category.is_empty() && is_phone_app(pkg) {
+        // A phone maker's dialer that leaves out the category: a call in progress is
+        // ongoing with a Hang up button or a running clock, a ringing one has Answer.
+        let end = find_action(&actions, words::is_end).is_some();
+        let answer = find_action(&actions, words::is_answer).is_some();
+        if (ongoing && (end || answer || chrono)) || (args::bool(a, "full_screen") && answer) {
+            return allow("calls", TYPE_CALL);
+        }
+    }
     if !ongoing {
         // Google Clock (and others) post a running timer without the ongoing flag;
         // its channel or its buttons give it away. Alarms (Snooze / Dismiss) are not timers.
-        if CLOCK_APPS.contains(&pkg) && clock_activity(a, &actions) {
+        if is_clock_app(pkg) && clock_activity(a, &actions) {
             return allow("timers", TYPE_TIMER);
         }
         return None;
@@ -128,7 +186,10 @@ pub fn detect(a: &Value) -> Option<&'static str> {
     if SYSTEM_APPS.contains(&pkg) && (lower.contains("hotspot") || lower.contains("tethering")) {
         return allow("hotspot", TYPE_HOTSPOT);
     }
-    if chrono || CLOCK_APPS.contains(&pkg) {
+    // Listed clock apps' ongoing notifications are timers (some draw no buttons);
+    // other "clock" apps need a timer's buttons or channel, so their ongoing
+    // "next alarm" notices stay normal.
+    if chrono || CLOCK_APPS.contains(&pkg) || (is_clock_app(pkg) && clock_activity(a, &actions)) {
         return allow("timers", TYPE_TIMER);
     }
     if args::i64(a, "progress_max", 0) > 0 || args::bool(a, "indeterminate") {
@@ -304,7 +365,7 @@ pub fn build(a: &Value) -> Value {
                 chrono = true;
                 countdown = c.count_down;
                 when = now + (c.base - args::i64(a, "elapsed", 0));
-            } else if CLOCK_APPS.contains(&args::str(a, "package")) && when > now + 1000 {
+            } else if is_clock_app(args::str(a, "package")) && when > now + 1000 {
                 // A clock app's future "when" is the moment the timer ends (after Smart Island).
                 chrono = true;
                 countdown = true;
@@ -716,5 +777,123 @@ mod tests {
         // Nothing useful anywhere.
         assert_eq!(view_clock(&json!({"views":[{"texts":["Timer"]}]})), None);
         assert_eq!(view_clock(&json!({})), None);
+    }
+
+    #[test]
+    fn clock_apps_of_every_maker() {
+        for pkg in [
+            "com.android.deskclock",
+            "com.coloros.alarmclock",
+            "com.android.BBKClock",
+            "com.hihonor.deskclock",
+            "com.transsion.deskclock",
+            "com.sonyericsson.organizer",
+            "com.best.deskclock",
+            "io.github.someone.omniclock",
+        ] {
+            assert!(is_clock_app(pkg), "{pkg}");
+            // Running timer without the ongoing flag (as Google Clock posts it), Indonesian buttons.
+            assert_eq!(
+                t(json!({"package":pkg,"actions":["Jeda","+1:00"]})),
+                Some(TYPE_TIMER),
+                "{pkg}"
+            );
+            // A ringing alarm is not a timer.
+            assert_eq!(
+                t(json!({"package":pkg,"actions":["Tunda","Abaikan"]})),
+                None,
+                "{pkg}"
+            );
+        }
+        assert!(!is_clock_app("com.whatsapp"));
+        // A listed clock app's ongoing notification is a timer even without buttons ...
+        assert_eq!(
+            t(json!({"package":"com.hihonor.deskclock","flags":ONGOING})),
+            Some(TYPE_TIMER)
+        );
+        // ... another "clock" app's ongoing "next alarm" notice is not.
+        assert_eq!(
+            t(
+                json!({"package":"com.example.alarmclockpro","flags":ONGOING,"title":"Next alarm 07:00"})
+            ),
+            None
+        );
+        assert_eq!(
+            t(
+                json!({"package":"com.example.alarmclockpro","flags":ONGOING,"actions":["Pause","Reset"]})
+            ),
+            Some(TYPE_TIMER)
+        );
+        // Indonesian Google Clock timer buttons.
+        assert_eq!(
+            t(
+                json!({"package":"com.google.android.deskclock","actions":["Setel ulang","Tambahkan 1 menit"]})
+            ),
+            Some(TYPE_TIMER)
+        );
+    }
+
+    #[test]
+    fn phone_maker_dialers_without_a_category() {
+        assert!(is_phone_app("com.android.incallui"));
+        assert!(is_phone_app("com.oplus.incallui"));
+        assert!(is_phone_app("com.example.dialer"));
+        assert!(!is_phone_app("com.whatsapp"));
+        // Call in progress: ongoing with Hang up (Xiaomi style, Indonesian).
+        assert_eq!(
+            t(
+                json!({"package":"com.android.incallui","flags":ONGOING,"actions":["Pengeras suara","Akhiri"]})
+            ),
+            Some(TYPE_CALL)
+        );
+        // Ongoing with a running call clock and no buttons.
+        assert_eq!(
+            t(json!({"package":"com.android.contacts","flags":ONGOING,"chrono":true})),
+            Some(TYPE_CALL)
+        );
+        // Ringing: full screen with Answer.
+        assert_eq!(
+            t(
+                json!({"package":"com.oplus.incallui","full_screen":true,"actions":["Tolak","Jawab"]})
+            ),
+            Some(TYPE_CALL)
+        );
+        // Missed call (not ongoing), voicemail or "Wi-Fi calling on" (no call buttons): normal.
+        assert_eq!(
+            t(
+                json!({"package":"com.android.incallui","title":"Missed call","actions":["Call back","Message"]})
+            ),
+            None
+        );
+        assert_eq!(
+            t(
+                json!({"package":"com.google.android.dialer","flags":ONGOING,"title":"Wi-Fi calling"})
+            ),
+            None
+        );
+        // Contacts posting something else that is ongoing (a sync) stays normal.
+        assert_eq!(
+            t(
+                json!({"package":"com.android.contacts","flags":ONGOING,"progress_max":0,"title":"Syncing"})
+            ),
+            None
+        );
+        // Calls switched off.
+        assert_eq!(
+            t(
+                json!({"package":"com.android.incallui","flags":ONGOING,"actions":["End call"],"prefs":{"calls":false}})
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn hotspot_from_other_system_packages() {
+        assert_eq!(
+            t(
+                json!({"package":"com.google.android.networkstack.tethering","flags":ONGOING,"title":"Hotspot is on"})
+            ),
+            Some(TYPE_HOTSPOT)
+        );
     }
 }
