@@ -805,6 +805,9 @@ fake_pkg() {
         telegram) echo org.telegram.messenger ;;
         samsungclock) echo com.sec.android.app.clockpackage ;;
         samsungphone) echo com.samsung.android.incallui ;;
+        xiaomiphone) echo com.android.incallui ;;
+        oppoclock) echo com.coloros.alarmclock ;;
+        vivoclock) echo com.android.BBKClock ;;
         probe) echo "$PKG.probe" ;;
     esac
 }
@@ -865,7 +868,7 @@ island_shows() {
 clear_leftovers() {
     local k
     for k in $(sh_ cmd notification list 2>/dev/null | tr -d '\r' |
-        grep -E "\|(com\.android\.shell|com\.whatsapp|org\.telegram\.messenger|com\.sec\.android\.app\.clockpackage|com\.samsung\.android\.incallui|com\.google\.android\.dialer|com\.android\.dialer)\|"); do
+        grep -E "\|(com\.android\.shell|com\.whatsapp|org\.telegram\.messenger|com\.sec\.android\.app\.clockpackage|com\.samsung\.android\.incallui|com\.android\.incallui|com\.coloros\.alarmclock|com\.android\.BBKClock|com\.google\.android\.dialer|com\.android\.dialer)\|"); do
         # Quoted for the device shell: keys contain "|".
         sh_ "cmd notification snooze --for 3600000 '$k'" >/dev/null 2>&1 || true
     done
@@ -892,7 +895,7 @@ FAKE_DIR=${FAKE_APPS:-${3:-}}
 if [ -z "$FAKE_DIR" ] || [ ! -d "$FAKE_DIR" ]; then
     info "no stand-in apps given (FAKE_APPS); checks 9a-9k skipped"
 else
-    for f in spotify deezer whatsapp telegram samsungclock samsungphone probe; do
+    for f in spotify deezer whatsapp telegram samsungclock samsungphone xiaomiphone oppoclock vivoclock probe; do
         apk=$(find "$FAKE_DIR" -name "app-$f-debug.apk" | head -n1)
         p=$(fake_pkg "$f")
         if [ -n "$apk" ] && a install -r -g "$apk" > "$OUT/logs/install-$f.txt" 2>&1; then
@@ -1122,6 +1125,40 @@ if [ "$(sh_ "su 0 id -u" 2>/dev/null | tr -d '\r')" = 0 ]; then
 else
     skip 10a "wired headphones plugged in shows in the island" "no root shell on this device"
     skip 10c "Bluetooth device connected shows in the island" "no root shell on this device"
+fi
+settle
+
+# 11a-11f: other phone makers. Xiaomi's dialer (and other makers' older ones) posts a
+# call in progress without the "call" category; OPPO / realme / OnePlus Clock posts a
+# running timer without the ongoing flag, like Google Clock; vivo Clock uses the
+# standard countdown fields.
+log "Check 11: other phone makers"
+if [ "${FAKE_OK[xiaomiphone]:-0}" = 1 ]; then
+    settle
+    fake xiaomiphone ongoing_call "--ez no_category true --es caller Ayah --es text Panggilan_berlangsung --es speaker Pengeras_suara --es mute Bisukan --es end Akhiri"
+    island_shows 11a "Xiaomi call in progress (no call category, Indonesian buttons)" changed 10
+    fake xiaomiphone clear
+    island_back 11b "the Xiaomi call ends"
+else
+    skip 11a "Xiaomi call in progress shows in the island" "stand-in not installed"
+fi
+if [ "${FAKE_OK[oppoclock]:-0}" = 1 ]; then
+    settle
+    fake oppoclock timer "--ez ongoing false --es channel Timers --es pause Jeda --es second +1:00 --ei seconds 300"
+    island_shows 11c "OPPO Clock timer (not ongoing, Indonesian buttons)" changed 10
+    fake oppoclock clear
+    island_back 11d "the OPPO Clock timer is cancelled"
+else
+    skip 11c "OPPO Clock timer shows in the island" "stand-in not installed"
+fi
+if [ "${FAKE_OK[vivoclock]:-0}" = 1 ]; then
+    settle
+    fake vivoclock timer "--ez standard true --ei seconds 300"
+    island_shows 11e "vivo Clock timer (standard countdown)" changed 10
+    fake vivoclock clear
+    island_back 11f "the vivo Clock timer is cancelled"
+else
+    skip 11e "vivo Clock timer shows in the island" "stand-in not installed"
 fi
 settle
 
