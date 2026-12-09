@@ -33,7 +33,9 @@ Most of these can be switched off individually in OmniLand's settings.
 - Android 8.0 or newer
 - Background blur needs Android 12 or newer (the island works without it on older versions)
 
-Tested on a Samsung Galaxy S20 Ultra (Android 13). Each release is also checked on Android 12, 13, 14, 15 and 16 emulators, including a 16 KB page-size device. Reports from other phones are welcome in [Issues](https://github.com/andrasulthan-alt/OmniLand/issues).
+Tested on a Samsung Galaxy S20 Ultra running Pixel Experience (Android 13). Each release is also checked on Android 12, 13, 14, 15 and 16 emulators, including a 16 KB page-size device.
+
+Calls and timers are recognised from the phone and clock apps of Google (Pixel, Nothing, Motorola and Pixel-based ROMs), Samsung, Xiaomi / Redmi / POCO, OPPO / realme / OnePlus, vivo / iQOO, Huawei, Honor, Infinix / Tecno / itel, ASUS, Sony, LG, Lenovo, ZTE and AOSP or LineageOS builds, and from other clock apps such as Fossify Clock. Reports from other phones are welcome in [Issues](https://github.com/andrasulthan-alt/OmniLand/issues).
 
 ## Download
 
@@ -51,6 +53,7 @@ Updates install over the previous version and keep your settings.
 3. **Turn on the accessibility service**: Settings > Accessibility > Installed apps > OmniLand.
    On Android 13 and newer you'll first see **"Restricted setting"**. Tap OK, then go to Settings > Apps > OmniLand, tap **Allow restricted settings** (in the ⋮ menu or at the top right), and try again.
 4. Optional: in OmniLand, tap **Disable battery optimization** so the system doesn't stop the island in the background.
+   On Xiaomi, OPPO, realme, OnePlus, vivo, Huawei, Honor, Infinix, Tecno, itel, ASUS and Samsung phones there is also **Let OmniLand run in the background**, which opens the phone's own autostart or background screen. Allow OmniLand there, or the phone may stop the island after a while.
 
 > **After updating OmniLand**, if calls, timers or notifications stop appearing in the island, restart your phone once. Android sometimes doesn't reconnect notification access after an app update.
 
@@ -91,7 +94,7 @@ Gradle stops with a clear message if the Rust library hasn't been built.
 Every push to the `NL-beta` branch runs two GitHub Actions workflows:
 
 - **Build APK**: Rust checks and tests, the Rust core for arm64, 32-bit ARM and x86_64, then the APK (Actions tab > Build APK > Artifacts). Release builds are signed with the project's release key, stored as repository secrets. Forks without those secrets get a debug APK instead.
-- **Device test**: installs the app on Android 12 to 16 emulators (plus one with 16 KB memory pages), turns on its services and checks notifications, calls, timers, downloads, gestures, rotation, the lock screen and every settings screen. It then checks the island with other apps: a real incoming call and a real Clock timer from the emulator's own apps, and small stand-in apps (in `testapps/`) that use the package names of Spotify, Deezer, WhatsApp, Telegram, Samsung Clock and the Samsung Phone app. The flashlight gesture, wired headphones and Bluetooth are checked as well. Screenshots are kept as artifacts.
+- **Device test**: installs the app on Android 12 to 16 emulators (plus one with 16 KB memory pages), turns on its services and checks notifications, calls, timers, downloads, gestures, rotation, the lock screen and every settings screen. It then checks the island with other apps: a real incoming call and a real Clock timer from the emulator's own apps, and small stand-in apps (in `testapps/`) that use the package names of Spotify, Deezer, WhatsApp, Telegram, Samsung Clock, the Samsung Phone app, Xiaomi's Phone app and the OPPO and vivo Clock apps. The flashlight gesture, wired headphones and Bluetooth are checked as well. Screenshots are kept as artifacts.
 
 ## Credits and license
 
