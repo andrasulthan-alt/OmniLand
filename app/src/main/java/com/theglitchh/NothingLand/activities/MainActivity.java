@@ -9,10 +9,12 @@ import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -39,6 +41,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.theglitchh.NothingLand.BuildConfig;
 import com.theglitchh.NothingLand.R;
+import com.theglitchh.NothingLand.core.DeviceCore;
 import com.theglitchh.NothingLand.core.Native;
 import com.theglitchh.NothingLand.core.SettingsCore;
 import com.theglitchh.NothingLand.plugins.ExportedPlugins;
@@ -162,6 +165,17 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
                 requestIgnoreBatteryOptimizations();
             }
         });
+        // Xiaomi, OPPO, vivo, Huawei, Transsion and others also stop apps in the background
+        // unless allowed in their own screen; Pixel-like phones don't have one.
+        DeviceCore.Background background = DeviceCore.background(Build.MANUFACTURER, Build.BRAND);
+        if (firstBackgroundScreen(background) != null) {
+            settings.add(new SettingStruct("Let OmniLand run in the background (" + background.maker + ")", "App Settings", SettingStruct.TYPE_CUSTOM) {
+                @Override
+                public void onClick(Context c) {
+                    openBackgroundScreen(background);
+                }
+            });
+        }
         settings.add(new SettingStruct("Invert long press and click functions", "App Settings", SettingStruct.TYPE_TOGGLE) {
             @Override
             public void onCheckChanged(boolean checked, Context ctx) {
@@ -350,6 +364,38 @@ public class MainActivity extends AppCompatActivity implements SharedPreferences
             } catch (Exception e2) {
                 Toast.makeText(this, "Open Settings > Apps > OmniLand > Battery and choose Unrestricted", Toast.LENGTH_LONG).show();
             }
+        }
+    }
+
+    /** The first of the phone maker's background screens this phone has, or null. */
+    private ComponentName firstBackgroundScreen(DeviceCore.Background background) {
+        PackageManager pm = getPackageManager();
+        for (ComponentName cn : background.screens) {
+            try {
+                ActivityInfo info = pm.getActivityInfo(cn, 0);
+                if (info.exported) return cn;
+            } catch (Exception ignored) {
+                // Not on this phone.
+            }
+        }
+        return null;
+    }
+
+    private void openBackgroundScreen(DeviceCore.Background background) {
+        for (ComponentName cn : background.screens) {
+            try {
+                startActivity(new Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                Toast.makeText(this, "Find OmniLand in the list and allow it", Toast.LENGTH_LONG).show();
+                return;
+            } catch (Exception ignored) {
+                // Missing or not allowed on this version: try the next one.
+            }
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+            Toast.makeText(this, "Open Battery and choose Unrestricted or No restrictions", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Open Settings > Apps > OmniLand > Battery and allow background use", Toast.LENGTH_LONG).show();
         }
     }
 
