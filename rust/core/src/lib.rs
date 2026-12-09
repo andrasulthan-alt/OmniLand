@@ -5,6 +5,7 @@
 //! operations that start with its prefix, e.g. `notify.classify` → [`notify`].
 
 pub mod color;
+pub mod device;
 pub mod events;
 pub mod format;
 pub mod gesture;
@@ -34,6 +35,7 @@ pub fn call(op: &str, args: &str) -> String {
     let (module, name) = op.split_once('.').unwrap_or((op, ""));
     let result = match module {
         "color" => color::handle(name, &args),
+        "device" => device::handle(name, &args),
         "events" => events::handle(name, &args),
         "format" => format::handle(name, &args),
         "gesture" => gesture::handle(name, &args),
