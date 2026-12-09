@@ -3,7 +3,7 @@ resolver = "2"
 members = ["core", "android"]
 
 [workspace.package]
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 license = "GPL-3.0-only"
 rust-version = "1.80"
